@@ -168,7 +168,17 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <script>
 'use strict';
+const VER=8;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
+const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
+// 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
+function applyUpdate(){let last=0;try{last=+sessionStorage.getItem('mm-rl')||0}catch(e){}
+  if(Date.now()-last<60000)return;
+  if(!au.paused||$('#ov').style.display==='flex'){toast('새 버전을 받았어요. 앱을 다시 열면 적용돼요');return}
+  try{sessionStorage.setItem('mm-rl',Date.now())}catch(e){}location.reload()}
+if(swOK){const had=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had)applyUpdate()});
+  navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.type==='update')applyUpdate()})}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const fmt=s=>{if(!isFinite(s)||s<0)s=0;s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
@@ -586,7 +596,8 @@ function render(){
       <div class="sec">내 차트</div>${trackRows(top,{rank:true,right:t=>cnt.get(t.id)+'회'})}
       <div class="sec">많이 들은 아티스트</div>${topArt.map(([a,s],i)=>`<div class="row"><span class="rank">${i+1}</span><div class="meta"><div class="t1">${esc(a)}</div></div><span class="dur">${human(s)}</span></div>`).join('')}`
       :`<div class="empty"><b>${lab} 기록이 아직 없어요</b>곡을 30초 이상 들으면 여기에 쌓여서 내 차트와 결산이 만들어져요.</div>`)
-      +(rec.length?`<div class="sec">오랜만에 들어볼 곡</div>${trackRows(rec)}`:'');
+      +(rec.length?`<div class="sec">오랜만에 들어볼 곡</div>${trackRows(rec)}`:'')
+      +`<div class="t2" style="text-align:center;padding:24px 0 8px">Music 버전 ${VER}</div>`;
   }else{
     const p=S.pl&&S.playlists.find(x=>x.id===S.pl);
     if(p){
@@ -645,7 +656,7 @@ $('#app').addEventListener('click',async e=>{
     if(t.title===raw&&!t.artist){t.title=pn.title||raw;t.artist=pn.artist;t.autoName=true;delete t.metaTried;dbPut('tracks',t).catch(()=>{})}}
   render();
   queueMeta(S.tracks.filter(t=>!t.cover||!t.lyrics||t.autoName).map(t=>t.id));
-  if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
+  if(swOK)navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{});
 })();
 </script>
 </body>
