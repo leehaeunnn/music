@@ -168,7 +168,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <script>
 'use strict';
-const VER=10;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
+const VER=11;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
 const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
 // 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
@@ -282,11 +282,14 @@ function parseName(fname){
   return {artist:'',title:n};
 }
 const nz=s=>String(s||'').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
+// 지난번에 결과가 나온 스토어부터 물어봐서 요청 수를 줄인다
 async function itunes(term){
-  for(const country of ['KR','US']){
+  let first='KR';try{first=localStorage.getItem('mm-store')||'KR'}catch(e){}
+  for(const country of [first,first==='KR'?'US':'KR']){
     const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term,entity:'song',limit:'8',country}));
     if(!r.ok)throw new Error('itunes');
-    const list=(await r.json()).results||[];if(list.length)return list;
+    const list=(await r.json()).results||[];
+    if(list.length){try{localStorage.setItem('mm-store',country)}catch(e){}return list}
   }
   return [];
 }
@@ -295,48 +298,56 @@ async function autoMeta(id,force){
   const t=T(id);if(!t||!navigator.onLine)return false;
   if(!force&&t.metaTried&&Date.now()-t.metaTried<7*864e5)return false;
   if(t.cover&&t.lyrics&&!t.autoName)return false;
-  const title=cleanQ(t.title);let artist=cleanQ(t.artist);if(!title)return false;
+  if(!cleanQ(t.title))return false;
   let changed=false,ok=true;
-  if(!t.cover||t.autoName){try{
+  const paint=()=>{if(T(id)){render();syncNow()}};
+  // 표지와 이름: 찾는 대로 바로 화면에 반영한다
+  const findCover=async()=>{if(t.cover&&!t.autoName)return;try{
+    const title=cleanQ(t.title),artist=cleanQ(t.artist);
     const list=await itunes((artist+' '+title).trim());
     const near=x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6;
     const hit=list.find(near)||(artist?list[0]:null);
     if(hit){
-      // 파일 이름에서 뽑은 이름이면 검색 결과로 순서가 뒤바뀐 것, 아티스트가 빠진 것을 바로잡는다
       if(t.autoName){const A=nz(hit.artistName),N=nz(hit.trackName),ct=nz(t.title),ca=nz(t.artist);
         if(ca&&A&&N&&ct.includes(A)&&ca.includes(N)&&!ca.includes(A)){[t.title,t.artist]=[t.artist,t.title];changed=true}
-        else if(!ca&&near(hit)){t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true}
-        artist=cleanQ(t.artist)}
+        else if(!ca&&near(hit)){t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true}}
       if(!t.cover&&hit.artworkUrl100){const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
         if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!t.album&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'')}}
+      paint();
     }
     t.autoName=false;
-  }catch(e){ok=false}}
-  const title2=cleanQ(t.title);
-  if(!t.lyrics){try{
-    const q=new URLSearchParams({track_name:title2});if(artist)q.set('artist_name',artist);
+  }catch(e){ok=false}};
+  const findLyrics=async()=>{if(t.lyrics)return;try{
+    const q=new URLSearchParams({track_name:cleanQ(t.title)}),artist=cleanQ(t.artist);if(artist)q.set('artist_name',artist);
     const r=await fetch('https://lrclib.net/api/search?'+q);
     if(r.ok){const dd=x=>Math.abs((x.duration||0)-t.duration);
       const cand=(await r.json()).filter(x=>x.syncedLyrics||x.plainLyrics).sort((a,b)=>(dd(a)<4?0:1)-(dd(b)<4?0:1)||(!!b.syncedLyrics-!!a.syncedLyrics)||dd(a)-dd(b));
       const hit=cand.find(x=>dd(x)<4)||(artist?cand[0]:null);
       // 길이가 다른 버전의 시간 맞춤 가사는 박자가 어긋나므로 글 가사만 쓴다
-      if(hit){const txt=dd(hit)<4?(hit.syncedLyrics||hit.plainLyrics):(hit.plainLyrics||'');if(txt){t.lyrics=txt;changed=true}}
+      if(hit){const txt=dd(hit)<4?(hit.syncedLyrics||hit.plainLyrics):(hit.plainLyrics||'');if(txt&&T(id)){t.lyrics=txt;changed=true;paint()}}
     }else ok=false;
-  }catch(e){ok=false}}
+  }catch(e){ok=false}};
+  // 이름을 먼저 바로잡아야 하는 곡만 차례대로, 나머지는 표지와 가사를 동시에 찾는다
+  if(t.autoName){await findCover();await findLyrics()}else await Promise.all([findCover(),findLyrics()]);
   if(!T(id))return false;
   if(ok)t.metaTried=Date.now();
   if(ok||changed)await dbPut('tracks',t).catch(()=>{});
-  if(changed){render();syncNow()}
   return changed;
 }
-async function refetchAll(){
+// 한 번에 세 곡씩 찾는다. 지금 재생하는 곡은 줄 맨 앞으로 보낸다.
+const metaQ=[];let metaRun=0,metaDone=null;
+function pumpMeta(){
+  while(metaRun<3&&metaQ.length){const j=metaQ.shift();metaRun++;
+    autoMeta(j.id,j.force).catch(()=>false).then(c=>{metaRun--;if(j.done)j.done(c);pumpMeta()})}
+}
+function queueMeta(ids,front){for(const id of ids){const i=metaQ.findIndex(j=>j.id===id);if(i>=0){if(!front)continue;metaQ.splice(i,1)}front?metaQ.unshift({id}):metaQ.push({id})}pumpMeta()}
+function refetchAll(){
   if(!navigator.onLine){toast('인터넷에 연결돼 있을 때만 찾을 수 있어요');return}
   const ids=S.tracks.filter(t=>!t.cover||!t.lyrics).map(t=>t.id);if(!ids.length){toast('모든 곡에 표지와 가사가 있어요');return}
-  let n=0;for(const [i,id] of ids.entries()){toast(`찾는 중 ${i+1}/${ids.length}`);if(await autoMeta(id,true).catch(()=>false))n++;await new Promise(r=>setTimeout(r,400))}
-  toast(`${ids.length}곡 중 ${n}곡에서 새로 찾았어요`);
+  let n=0,k=0;metaQ.length=0;
+  for(const id of ids)metaQ.push({id,force:true,done:c=>{k++;if(c)n++;toast(k<ids.length?`찾는 중 ${k}/${ids.length}`:`${ids.length}곡 중 ${n}곡에서 새로 찾았어요`)}});
+  toast(`찾는 중 0/${ids.length}`);pumpMeta();
 }
-const metaQ=[];let metaBusy=false;
-async function queueMeta(ids){metaQ.push(...ids);if(metaBusy)return;metaBusy=true;while(metaQ.length){await autoMeta(metaQ.shift()).catch(()=>{});await new Promise(r=>setTimeout(r,500))}metaBusy=false}
 
 /* ---------- 알림, 시트 ---------- */
 let toastT;
@@ -403,7 +414,7 @@ function commit(){
 }
 addEventListener('pagehide',commit);
 function startAt(i){
-  commit();S.qi=i;const id=S.queue[i];accId=id;queueMeta([id]);const u=urls.get(id);
+  commit();S.qi=i;const id=S.queue[i];accId=id;queueMeta([id],true);const u=urls.get(id);
   const go=u=>{if(!u){toast('파일을 찾을 수 없어요');return}au.src=u;au.play().catch(()=>{});syncNow();preload()};
   if(u)go(u);else urlFor(id).then(go);   // 다음 곡은 미리 읽어 두므로 화면이 꺼져 있어도 바로 이어진다
 }
