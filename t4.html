@@ -1,0 +1,102 @@
+<!DOCTYPE html><meta charset="utf-8"><title>t4</title><pre id="o">running</pre><script>
+const tracks=[['데이식스','한 페이지가 될 수 있게',206],['아이유','밤편지',275],['실리카겔','NO PAIN',230],['한로로','입춘',0],['너드커넥션','좋은 밤 좋은 꿈',300],['','윤하 - 사건의 지평선',301]].map((x,i)=>({id:'t'+i,artist:x[0],title:x[1],duration:x[2],autoName:!x[0],altArtist:x[0],altTitle:x[1],cover:i<2?new Blob(['x']):undefined}));
+const T=id=>tracks.find(t=>t.id===id);const render=()=>{},syncNow=()=>{},setCov=()=>{},dbPut=async()=>{};
+const nz=s=>String(s||'').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+// 검색 서버마다 한 번에 한 요청씩만 보낸다. 몰아서 보내면 서버가 요청을 거절해서 오히려 못 찾는다.
+const lane=gap=>{let p=Promise.resolve();return fn=>{const r=p.then(fn);p=r.catch(()=>{}).then(()=>sleep(gap));return r}};
+const itLane=lane(150),lrLane=lane(250);
+// 표지 검색. 지난번에 결과가 나온 스토어부터 묻고, 요청이 많다고 거절당하면 잠깐 쉬었다가 다시 묻는다.
+function itunes(term){return itLane(async()=>{
+  let first='KR';try{first=localStorage.getItem('mm-store')||'KR'}catch(e){}
+  for(const country of [first,first==='KR'?'US':'KR']){
+    let list=null;
+    for(let k=0;k<3&&!list;k++){
+      const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term,entity:'song',limit:'8',country}));
+      if(r.ok)list=(await r.json()).results||[];
+      else if(r.status===403||r.status===429)await sleep(15000);
+      else throw new Error('itunes '+r.status);
+    }
+    if(!list)throw new Error('itunes limit');
+    if(list.length){try{localStorage.setItem('mm-store',country)}catch(e){}return list}
+  }
+  return [];
+})}
+// 한 스토어만 골라서 묻는다 (다른 나라 스토어에 등록된 이름을 알아낼 때 쓴다)
+function itunesIn(term,country){return itLane(async()=>{
+  const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term,entity:'song',limit:'8',country}));
+  if(!r.ok)throw new Error('itunes '+r.status);return (await r.json()).results||[];
+})}
+// 가사 검색. 응답이 깨지거나 거절되면 조금 기다렸다가 두 번까지 다시 시도한다.
+function lrclib(params){return lrLane(async()=>{
+  for(let k=0;k<3;k++){
+    try{const r=await fetch('https://lrclib.net/api/search?'+new URLSearchParams(params));if(r.ok){const j=await r.json();if(Array.isArray(j))return j}}catch(e){}
+    await sleep(1500*(k+1));
+  }
+  throw new Error('lrclib');
+})}
+const cleanQ=s=>String(s||'').replace(/[\[\(【「][^\]\)】」]*[\]\)】」]/g,' ').replace(/\b(official|lyrics?|audio|video|m\/?v)\b|가사|뮤직비디오|공식/gi,' ').replace(/\s+/g,' ').trim();
+// 돌려주는 값: true 새로 찾음, 'err' 검색 서버 오류, false 맞는 게 없음
+const coverFromUrl=url=>new Promise((res,rej)=>{const im=new Image();im.crossOrigin='anonymous';
+  im.onload=()=>{try{const k=Math.min(1,400/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);c.toBlob(b=>b?res(b):rej(),'image/jpeg',.85)}catch(e){rej(e)}};
+  im.onerror=rej;im.src=url});
+async function autoMeta(id,force){
+  const t=T(id);if(!t||!navigator.onLine)return false;
+  if(!force&&t.metaTried&&Date.now()-t.metaTried<7*864e5)return false;
+  if(t.cover&&t.lyrics&&!t.autoName)return false;
+  if(!cleanQ(t.title))return false;
+  let changed=false,ok=true;
+  const paint=()=>{if(T(id)){render();syncNow()}};
+  // 표지와 이름. 스토어에 등록된 이름(영어 이름인 경우가 많다)도 기억해 두었다가 가사 검색에 쓴다.
+  const findCover=async()=>{if(t.cover&&!t.autoName&&(t.lyrics||t.altTitle))return;try{
+    const title=cleanQ(t.title),artist=cleanQ(t.artist);
+    const list=await itunes((artist+' '+title).trim());
+    const near=x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6;
+    const hit=list.find(near)||(artist?list[0]:null);
+    if(hit){
+      t.altArtist=hit.artistName||'';t.altTitle=hit.trackName||'';
+      if(t.autoName){const A=nz(hit.artistName),N=nz(hit.trackName),ct=nz(t.title),ca=nz(t.artist);
+        if(ca&&A&&N&&ct.includes(A)&&ca.includes(N)&&!ca.includes(A)){[t.title,t.artist]=[t.artist,t.title];changed=true}
+        else if(!ca&&near(hit)){t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true}}
+      if(!t.cover&&hit.artworkUrl100){const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
+        if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!t.album&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'')}}
+      paint();
+    }
+    t.autoName=false;
+  }catch(e){ok=false}};
+  // 가사. 한글 이름으로 안 나오면 스토어에 등록된 이름, 그다음 통합 검색, 마지막으로 제목만으로 찾는다.
+  const findLyrics=async()=>{if(t.lyrics)return;try{
+    const title=cleanQ(t.title),artist=cleanQ(t.artist),aa=cleanQ(t.altArtist),at=cleanQ(t.altTitle);
+    const tries=[],seen=new Set();const add=(o,strict)=>{const k=JSON.stringify(o);if(!seen.has(k)){seen.add(k);tries.push({o,strict})}};
+    if(artist)add({track_name:title,artist_name:artist});
+    if(aa&&at)add({track_name:at,artist_name:aa});
+    if(aa)add({track_name:title,artist_name:aa});
+    if(artist||aa)add({q:((artist||aa)+' '+title).trim()});
+    add({track_name:title},true);
+    const dd=x=>Math.abs((x.duration||0)-t.duration);let loose=null,txt='';
+    const run=async()=>{while(tries.length&&!txt){const tr=tries.shift();
+      const cand=(await lrclib(tr.o)).filter(x=>x.syncedLyrics||x.plainLyrics).sort((a,b)=>(dd(a)<4?0:1)-(dd(b)<4?0:1)||(!!b.syncedLyrics-!!a.syncedLyrics)||dd(a)-dd(b));
+      const hit=cand.find(x=>dd(x)<4);
+      if(hit)txt=hit.syncedLyrics||hit.plainLyrics;
+      else if(!loose&&!tr.strict&&!tr.o.q&&cand[0])loose=cand[0];}};
+    await run();
+    // 그래도 없으면 다른 나라 스토어에 등록된 이름(한글 이름 대신 영어 이름, 또는 그 반대)으로 한 번 더 찾는다
+    if(!txt){let used='KR';try{used=localStorage.getItem('mm-store')||'KR'}catch(e){}
+      const l2=await itunesIn(((artist||aa)+' '+title).trim(),used==='KR'?'US':'KR').catch(()=>[]);
+      const h2=l2.find(x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6)||((artist||aa)?l2[0]:null);
+      if(h2){const a2=cleanQ(h2.artistName),t2=cleanQ(h2.trackName);
+        if(a2&&t2)add({track_name:t2,artist_name:a2});if(a2)add({track_name:title,artist_name:a2});if(a2)add({q:(a2+' '+(t2||title)).trim()});
+        await run()}}
+    // 길이가 다른 버전의 시간 맞춤 가사는 박자가 어긋나므로 글 가사만 쓴다
+    if(!txt&&loose)txt=loose.plainLyrics||'';
+    if(txt&&T(id)){t.lyrics=txt;changed=true;paint()}
+  }catch(e){ok=false}};
+  await findCover();await findLyrics();
+  if(!T(id))return false;
+  if(ok)t.metaTried=Date.now();
+  if(ok||changed)await dbPut('tracks',t).catch(()=>{});
+  return changed?true:(ok?false:'err');
+}
+
+(async()=>{const t0=Date.now();const res=await Promise.all(tracks.map(async t=>{const r=await autoMeta(t.id,true);return {s:t.artist+'/'+t.title,r,cover:!!t.cover,lyr:t.lyrics?(/\[\d+:\d/.test(t.lyrics)?'synced':'plain'):'none',alt:(t.altArtist||'')+'|'+(t.altTitle||'').slice(0,18),sec:Math.round((Date.now()-t0)/1000)}}));
+document.getElementById('o').textContent='DONE\n'+res.map(x=>JSON.stringify(x)).join('\n')})()</script>
