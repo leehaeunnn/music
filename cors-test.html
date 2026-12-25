@@ -1,0 +1,7 @@
+<!DOCTYPE html><meta charset="utf-8"><title>test</title><pre id="o">running</pre><script>
+(async()=>{const o={};
+try{const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term:'BTS Dynamite',entity:'song',limit:'8',country:'KR'}));const j=await r.json();o.itunes=j.results.length;const u=j.results[0].artworkUrl100.replace('100x100bb','600x600bb');o.artHost=new URL(u).host;
+ o.img=await new Promise(res=>{const im=new Image();im.crossOrigin='anonymous';im.onload=()=>{try{const c=document.createElement('canvas');c.width=c.height=50;c.getContext('2d').drawImage(im,0,0,50,50);c.toBlob(b=>res('blob '+(b&&b.size)))}catch(e){res('taint '+e.name)}};im.onerror=()=>res('load error');im.src=u});
+}catch(e){o.itunesErr=String(e)}
+try{const r=await fetch('https://lrclib.net/api/search?'+new URLSearchParams({track_name:'Dynamite',artist_name:'BTS'}));const j=await r.json();o.lrc=j.length;o.synced=j.filter(x=>x.syncedLyrics).length;o.dur=j.slice(0,3).map(x=>x.duration)}catch(e){o.lrcErr=String(e)}
+document.getElementById('o').textContent='DONE '+JSON.stringify(o)})()</script>
