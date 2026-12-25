@@ -168,7 +168,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <script>
 'use strict';
-const VER=8;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
+const VER=9;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
 const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
 // 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
@@ -328,6 +328,12 @@ async function autoMeta(id,force){
   if(ok||changed)await dbPut('tracks',t).catch(()=>{});
   if(changed){render();syncNow()}
   return changed;
+}
+async function refetchAll(){
+  if(!navigator.onLine){toast('인터넷에 연결돼 있을 때만 찾을 수 있어요');return}
+  const ids=S.tracks.filter(t=>!t.cover||!t.lyrics).map(t=>t.id);if(!ids.length){toast('모든 곡에 표지와 가사가 있어요');return}
+  let n=0;for(const [i,id] of ids.entries()){toast(`찾는 중 ${i+1}/${ids.length}`);if(await autoMeta(id,true).catch(()=>false))n++;await new Promise(r=>setTimeout(r,400))}
+  toast(`${ids.length}곡 중 ${n}곡에서 새로 찾았어요`);
 }
 const metaQ=[];let metaBusy=false;
 async function queueMeta(ids){metaQ.push(...ids);if(metaBusy)return;metaBusy=true;while(metaQ.length){await autoMeta(metaQ.shift()).catch(()=>{});await new Promise(r=>setTimeout(r,500))}metaBusy=false}
@@ -597,7 +603,7 @@ function render(){
       <div class="sec">많이 들은 아티스트</div>${topArt.map(([a,s],i)=>`<div class="row"><span class="rank">${i+1}</span><div class="meta"><div class="t1">${esc(a)}</div></div><span class="dur">${human(s)}</span></div>`).join('')}`
       :`<div class="empty"><b>${lab} 기록이 아직 없어요</b>곡을 30초 이상 들으면 여기에 쌓여서 내 차트와 결산이 만들어져요.</div>`)
       +(rec.length?`<div class="sec">오랜만에 들어볼 곡</div>${trackRows(rec)}`:'')
-      +`<div class="t2" style="text-align:center;padding:24px 0 8px">Music 버전 ${VER}</div>`;
+      +`<div style="text-align:center;padding:28px 0 4px"><button class="hbtn" data-act="refetch">표지와 가사 전체 다시 찾기</button></div><div class="t2" style="text-align:center;padding:10px 0 8px">Music 버전 ${VER}</div>`;
   }else{
     const p=S.pl&&S.playlists.find(x=>x.id===S.pl);
     if(p){
@@ -627,6 +633,7 @@ $('#app').addEventListener('click',async e=>{
   const act=e.target.closest('[data-act]');
   if(act){const a=act.dataset.act,ids=S.sel?[...S.sel]:[];const need=()=>{if(!ids.length){toast('곡을 먼저 골라 주세요');return false}return true};
     if(a==='add')$('#file').click();
+    else if(a==='refetch')refetchAll();
     else if(a==='sel'){S.sel=S.sel?null:new Set();render()}
     else if(a==='sort'){S.sort=S.sort==='name'?'recent':'name';saveSet();render()}
     else if(a==='playall')playList(ctx,ctx[0]);
@@ -652,8 +659,20 @@ $('#app').addEventListener('click',async e=>{
   try{db=await openDB();[S.tracks,S.playlists,S.plays]=await Promise.all([dbAll('tracks'),dbAll('playlists'),dbAll('plays')]);S.tracks.forEach(setCov)}
   catch(e){$('#main').innerHTML=`<div class="empty"><b>저장소를 열 수 없어요</b>사생활 보호 모드(시크릿 탭)에서는 곡을 저장할 수 없어요. 일반 탭에서 열어 주세요.</div>`;return}
   render();syncNow();
-  for(const t of S.tracks)if(t.autoName===undefined&&t.fname){const raw=t.fname.replace(/\.[^.]+$/,'').trim(),pn=parseName(t.fname);
-    if(t.title===raw&&!t.artist){t.title=pn.title||raw;t.artist=pn.artist;t.autoName=true;delete t.metaTried;dbPut('tracks',t).catch(()=>{})}}
+  // 예전 버전에서 넣은 곡: 손대지 않은 이름이면 새 방식으로 다시 나누고, 표지와 가사도 처음부터 다시 찾는다
+  let mig=0;try{mig=+localStorage.getItem('mm-mig')||0}catch(e){}
+  if(mig<2){
+    for(const t of S.tracks){let touched=false;
+      if(t.autoName===undefined){
+        const raw=t.fname?t.fname.replace(/\.[^.]+$/,'').trim():t.title,om=raw.match(/^(.+?)\s+-\s+(.+)$/);
+        const oldT=om?om[2].trim():raw,oldA=om?om[1].trim():'';
+        if(t.title===oldT&&(t.artist||'')===oldA){const pn=parseName(t.fname||raw);t.title=pn.title||t.title;t.artist=pn.artist;t.autoName=true;touched=true}
+      }
+      if((!t.cover||!t.lyrics||t.autoName)&&t.metaTried){delete t.metaTried;touched=true}
+      if(touched)await dbPut('tracks',t).catch(()=>{});
+    }
+    try{localStorage.setItem('mm-mig','2')}catch(e){}
+  }
   render();
   queueMeta(S.tracks.filter(t=>!t.cover||!t.lyrics||t.autoName).map(t=>t.id));
   if(swOK)navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{});
