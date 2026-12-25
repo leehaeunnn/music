@@ -1,5 +1,5 @@
-<!DOCTYPE html><meta charset="utf-8"><title>t4</title><pre id="o">running</pre><script>
-const tracks=[['데이식스','한 페이지가 될 수 있게',206],['아이유','밤편지',275],['실리카겔','NO PAIN',230],['한로로','입춘',0],['너드커넥션','좋은 밤 좋은 꿈',300],['','윤하 - 사건의 지평선',301]].map((x,i)=>({id:'t'+i,artist:x[0],title:x[1],duration:x[2],autoName:!x[0],altArtist:x[0],altTitle:x[1],cover:i<2?new Blob(['x']):undefined}));
+<!DOCTYPE html><meta charset="utf-8"><title>t5</title><pre id="o">running</pre><script>
+const tracks=[['아이유','밤편지',275],['데이식스','한 페이지가 될 수 있게',230],['실리카겔','NO PAIN',230],['한로로','입춘',0],['너드커넥션','좋은 밤 좋은 꿈',300],['','윤하 사건의 지평선',320],['뉴진스','Hype Boy',179],['잔나비','주저하는 연인들을 위해',290],['Lauv','Paris in the Rain',210],['','없는노래제목zzqx',200]].map((x,i)=>({id:'t'+i,artist:x[0],title:x[1],duration:x[2],autoName:!x[0]}));
 const T=id=>tracks.find(t=>t.id===id);const render=()=>{},syncNow=()=>{},setCov=()=>{},dbPut=async()=>{};
 const nz=s=>String(s||'').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -40,27 +40,34 @@ const cleanQ=s=>String(s||'').replace(/[\[\(【「][^\]\)】」]*[\]\)】」]/g,
 const coverFromUrl=url=>new Promise((res,rej)=>{const im=new Image();im.crossOrigin='anonymous';
   im.onload=()=>{try{const k=Math.min(1,400/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);c.toBlob(b=>b?res(b):rej(),'image/jpeg',.85)}catch(e){rej(e)}};
   im.onerror=rej;im.src=url});
+// 돌려주는 값: true 새로 찾음, 'err' 검색 서버 오류, false 맞는 게 없음
 async function autoMeta(id,force){
   const t=T(id);if(!t||!navigator.onLine)return false;
   if(!force&&t.metaTried&&Date.now()-t.metaTried<7*864e5)return false;
   if(t.cover&&t.lyrics&&!t.autoName)return false;
   if(!cleanQ(t.title))return false;
-  let changed=false,ok=true;
+  let changed=false,ok=true,ref=null;
   const paint=()=>{if(T(id)){render();syncNow()}};
+  const other=()=>{let u='KR';try{u=localStorage.getItem('mm-store')||'KR'}catch(e){}return u==='KR'?'US':'KR'};
+  const tm=(a,b)=>{a=nz(a);b=nz(b);return a.length>1&&b.length>1&&(a.includes(b)||b.includes(a))};
+  // 검색 결과 중 같은 곡이라고 볼 근거(곡 길이 또는 제목 일치)가 있는 것만 고른다. 근거가 없으면 틀린 표지를 붙이느니 안 붙인다.
+  const pick=(list,title,artist,dur)=>{let best=null,bs=0;for(const x of list){
+    const sc=(dur>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-dur)<6?3:0)+(tm(x.trackName,title)?2:0)+(artist&&tm(x.artistName,artist)?1:0);
+    if(sc>bs){bs=sc;best=x}}return bs>=2?best:null};
+  const search=async(term,title,artist,dur)=>pick(await itunes(term),title,artist,dur)||pick(await itunesIn(term,other()).catch(()=>[]),title,artist,dur);
+  const setCover=async hit=>{if(t.cover||!hit.artworkUrl100)return;const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
+    if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!t.album&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'');paint()}};
   // 표지와 이름. 스토어에 등록된 이름(영어 이름인 경우가 많다)도 기억해 두었다가 가사 검색에 쓴다.
   const findCover=async()=>{if(t.cover&&!t.autoName&&(t.lyrics||t.altTitle))return;try{
     const title=cleanQ(t.title),artist=cleanQ(t.artist);
-    const list=await itunes((artist+' '+title).trim());
-    const near=x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6;
-    const hit=list.find(near)||(artist?list[0]:null);
+    const hit=await search((artist+' '+title).trim(),title,artist,t.duration);
     if(hit){
       t.altArtist=hit.artistName||'';t.altTitle=hit.trackName||'';
       if(t.autoName){const A=nz(hit.artistName),N=nz(hit.trackName),ct=nz(t.title),ca=nz(t.artist);
         if(ca&&A&&N&&ct.includes(A)&&ca.includes(N)&&!ca.includes(A)){[t.title,t.artist]=[t.artist,t.title];changed=true}
-        else if(!ca&&near(hit)){t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true}}
-      if(!t.cover&&hit.artworkUrl100){const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
-        if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!t.album&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'')}}
-      paint();
+        else if(!ca){t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true}
+        if(changed)paint()}
+      await setCover(hit);
     }
     t.autoName=false;
   }catch(e){ok=false}};
@@ -77,26 +84,31 @@ async function autoMeta(id,force){
     const run=async()=>{while(tries.length&&!txt){const tr=tries.shift();
       const cand=(await lrclib(tr.o)).filter(x=>x.syncedLyrics||x.plainLyrics).sort((a,b)=>(dd(a)<4?0:1)-(dd(b)<4?0:1)||(!!b.syncedLyrics-!!a.syncedLyrics)||dd(a)-dd(b));
       const hit=cand.find(x=>dd(x)<4);
-      if(hit)txt=hit.syncedLyrics||hit.plainLyrics;
-      else if(!loose&&!tr.strict&&!tr.o.q&&cand[0])loose=cand[0];}};
+      if(hit){txt=hit.syncedLyrics||hit.plainLyrics;ref=hit}
+      // 길이가 안 맞는 후보는 내가 가진 제목과 아티스트로 찾은 것만 믿는다
+      else if(!loose&&!tr.strict&&tr.o.track_name===title&&tr.o.artist_name&&cand[0])loose=cand[0];}};
     await run();
     // 그래도 없으면 다른 나라 스토어에 등록된 이름(한글 이름 대신 영어 이름, 또는 그 반대)으로 한 번 더 찾는다
-    if(!txt){let used='KR';try{used=localStorage.getItem('mm-store')||'KR'}catch(e){}
-      const l2=await itunesIn(((artist||aa)+' '+title).trim(),used==='KR'?'US':'KR').catch(()=>[]);
-      const h2=l2.find(x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6)||((artist||aa)?l2[0]:null);
+    if(!txt){
+      const h2=pick(await itunesIn(((artist||aa)+' '+title).trim(),other()).catch(()=>[]),title,artist||aa,t.duration);
       if(h2){const a2=cleanQ(h2.artistName),t2=cleanQ(h2.trackName);
-        if(a2&&t2)add({track_name:t2,artist_name:a2});if(a2)add({track_name:title,artist_name:a2});if(a2)add({q:(a2+' '+(t2||title)).trim()});
-        await run()}}
+        if(a2&&t2)add({track_name:t2,artist_name:a2});if(a2)add({track_name:title,artist_name:a2});
+        await run();await setCover(h2)}}
     // 길이가 다른 버전의 시간 맞춤 가사는 박자가 어긋나므로 글 가사만 쓴다
-    if(!txt&&loose)txt=loose.plainLyrics||'';
+    if(!txt&&loose){txt=loose.plainLyrics||'';ref=loose}
     if(txt&&T(id)){t.lyrics=txt;changed=true;paint()}
   }catch(e){ok=false}};
-  await findCover();await findLyrics();
+  // 가사 쪽에서 알아낸 정식 이름과 곡 길이로 표지를 한 번 더 찾는다 (영상에서 온 파일은 길이가 달라서 처음엔 못 맞추는 경우가 있다)
+  const coverByRef=async()=>{if(t.cover||!ref)return;try{
+    const hit=await search((ref.artistName+' '+ref.trackName).trim(),ref.trackName,ref.artistName,ref.duration);
+    if(hit){if(!t.altTitle){t.altArtist=hit.artistName||'';t.altTitle=hit.trackName||''}await setCover(hit)}
+  }catch(e){}};
+  await findCover();await findLyrics();await coverByRef();
   if(!T(id))return false;
   if(ok)t.metaTried=Date.now();
   if(ok||changed)await dbPut('tracks',t).catch(()=>{});
   return changed?true:(ok?false:'err');
 }
 
-(async()=>{const t0=Date.now();const res=await Promise.all(tracks.map(async t=>{const r=await autoMeta(t.id,true);return {s:t.artist+'/'+t.title,r,cover:!!t.cover,lyr:t.lyrics?(/\[\d+:\d/.test(t.lyrics)?'synced':'plain'):'none',alt:(t.altArtist||'')+'|'+(t.altTitle||'').slice(0,18),sec:Math.round((Date.now()-t0)/1000)}}));
+(async()=>{const t0=Date.now();const res=await Promise.all(tracks.map(async (t,i)=>{const s0=t.artist+'/'+t.title;const r=await autoMeta(t.id,true);return {s:s0,r,cover:!!t.cover,alb:(t.album||'').slice(0,16),lyr:t.lyrics?(/\[\d+:\d/.test(t.lyrics)?'synced':'plain'):'none',now:t.artist+'/'+t.title.slice(0,14),alt:(t.altArtist||'')+'|'+(t.altTitle||'').slice(0,16),sec:Math.round((Date.now()-t0)/1000)}}));
 document.getElementById('o').textContent='DONE\n'+res.map(x=>JSON.stringify(x)).join('\n')})()</script>
