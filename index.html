@@ -161,14 +161,14 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <div id="ov"><div id="sheet"></div></div>
 <div id="toast"></div>
-<input type="file" id="file" multiple accept="audio/*,video/mp4,.lrc,.mp3,.m4a,.aac,.wav,.flac,.ogg,.opus,.webm,.mp4" hidden>
+<input type="file" id="file" multiple accept="audio/*" hidden>
 <input type="file" id="lrc" accept=".lrc,.txt,text/plain" hidden>
 <input type="file" id="img" accept="image/*" hidden>
 <audio id="au" preload="auto"></audio>
 
 <script>
 'use strict';
-const VER=9;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
+const VER=10;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
 const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
 // 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
