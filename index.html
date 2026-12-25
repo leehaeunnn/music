@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-title" content="Music">
 <meta name="theme-color" content="#0b0b0d">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="app-icon-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
@@ -374,7 +374,7 @@ function syncNow(){
   $('#bshuf').className=S.shuffle?'on':'';$('#brep').className=S.repeat!=='off'?'on':'';$('#brep').innerHTML=S.repeat==='one'?I.rep1:I.rep;
   document.title=t.title+' - Music';
   if('mediaSession' in navigator){
-    navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist||'',album:t.album||'',artwork:coverOf(t)?[{src:coverOf(t),sizes:'400x400',type:'image/jpeg'}]:[{src:'icon-512.png',sizes:'512x512',type:'image/png'}]});
+    navigator.mediaSession.metadata=new MediaMetadata({title:t.title,artist:t.artist||'',album:t.album||'',artwork:coverOf(t)?[{src:coverOf(t),sizes:'400x400',type:'image/jpeg'}]:[{src:'app-icon-512.png',sizes:'512x512',type:'image/png'}]});
     navigator.mediaSession.playbackState=playing?'playing':'paused';
   }
   document.querySelectorAll('.row[data-id]').forEach(r=>r.classList.toggle('on',r.dataset.id===t.id));
