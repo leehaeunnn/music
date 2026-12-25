@@ -2,7 +2,6 @@
 const tracks=[['아이유','밤편지',275],['아이유','밤편지',253],['데이식스','한 페이지가 될 수 있게',230],['실리카겔','NO PAIN',230],['한로로','입춘',0],['너드커넥션','좋은 밤 좋은 꿈',300],['','윤하 사건의 지평선',320],['윤하','사건의 지평선',320],['뉴진스','Hype Boy',195],['잔나비','주저하는 연인들을 위해',290],['Lauv','Paris in the Rain',230],['QWER','고민중독',178],['','NewJeans Hype Boy',179]].map((x,i)=>({id:'t'+i,artist:x[0],title:x[1],duration:x[2],autoName:!x[0]}));
 const T=id=>tracks.find(t=>t.id===id);const render=()=>{},syncNow=()=>{},setCov=()=>{},dbPut=async()=>{};
 const nz=s=>String(s||'').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
-const cleanQ=s=>String(s||'').replace(/[\[\(【「][^\]\)】」]*[\]\)】」]/g,' ').replace(/\s+/g,' ').trim();
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 // 검색 서버마다 한 번에 한 요청씩만 보낸다. 몰아서 보내면 서버가 요청을 거절해서 오히려 못 찾는다.
 const lane=gap=>{let p=Promise.resolve();return fn=>{const r=p.then(fn);p=r.catch(()=>{}).then(()=>sleep(gap));return r}};
