@@ -259,24 +259,52 @@ async function readTags(file){
 const coverFromUrl=url=>new Promise((res,rej)=>{const im=new Image();im.crossOrigin='anonymous';
   im.onload=()=>{try{const k=Math.min(1,400/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext('2d').drawImage(im,0,0,c.width,c.height);c.toBlob(b=>b?res(b):rej(),'image/jpeg',.85)}catch(e){rej(e)}};
   im.onerror=rej;im.src=url});
+const JUNK='official|m\\/?v|lyrics?|lyric video|audio|video|visualizer|가사|뮤직비디오|공식|음원|자막|hd|hq|4k|1080p|720p|320kbps';
+// 파일 이름에서 아티스트와 제목을 나눈다. 예: "01. 아이유(IU) - 밤편지 [MV].mp3" → 아이유(IU) / 밤편지
+function parseName(fname){
+  let n=String(fname).replace(/\.[^.]+$/,'').replace(/_/g,' ');
+  n=n.replace(new RegExp('[\\[\\(【「][^\\]\\)】」]*('+JUNK+')[^\\]\\)】」]*[\\]\\)】」]','gi'),' ');
+  n=n.replace(/^\s*\d{1,3}\s*[.\-)]\s+/,'').replace(new RegExp('\\s+(official\\s+)?(music\\s+video|m\\/?v|lyrics?|audio|가사|뮤직비디오)\\s*$','i'),'').replace(/\s+/g,' ').trim();
+  let m=n.match(/^(.+?)\s*[-–—ㅡ|~:]\s+(.+)$/)||n.match(/^(.+?)\s+[-–—ㅡ|~:]\s*(.+)$/);
+  if(m)return {artist:m[1].trim(),title:m[2].trim()};
+  m=n.match(/^(.+?)\s*['"‘“「『]([^'"’”」』]+)['"’”」』]\s*$/);
+  if(m)return {artist:m[1].trim(),title:m[2].trim()};
+  return {artist:'',title:n};
+}
+const nz=s=>String(s||'').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
+async function itunes(term){
+  for(const country of ['KR','US']){
+    const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term,entity:'song',limit:'8',country}));
+    if(!r.ok)throw new Error('itunes');
+    const list=(await r.json()).results||[];if(list.length)return list;
+  }
+  return [];
+}
 const cleanQ=s=>String(s||'').replace(/[\[\(【「][^\]\)】」]*[\]\)】」]/g,' ').replace(/\b(official|lyrics?|audio|video|m\/?v)\b|가사|뮤직비디오|공식/gi,' ').replace(/\s+/g,' ').trim();
 async function autoMeta(id,force){
   const t=T(id);if(!t||!navigator.onLine)return false;
   if(!force&&t.metaTried&&Date.now()-t.metaTried<7*864e5)return false;
-  if(t.cover&&t.lyrics)return false;
+  if(t.cover&&t.lyrics&&!t.autoName)return false;
   const title=cleanQ(t.title);let artist=cleanQ(t.artist);if(!title)return false;
   let changed=false,ok=true;
-  if(!t.cover){try{
-    const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term:(artist+' '+title).trim(),entity:'song',limit:'8',country:'KR'}));
-    if(r.ok){const list=(await r.json()).results||[];
-      const near=x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6;
-      const hit=list.find(near)||(artist?list[0]:null);
-      if(hit&&hit.artworkUrl100){const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
-        if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!t.album&&hit.collectionName)t.album=hit.collectionName;if(!t.artist&&hit.artistName){t.artist=hit.artistName;artist=cleanQ(t.artist)}}}
-    }else ok=false;
+  if(!t.cover||t.autoName){try{
+    const list=await itunes((artist+' '+title).trim());
+    const near=x=>t.duration>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-t.duration)<6;
+    const hit=list.find(near)||(artist?list[0]:null);
+    if(hit){
+      // 파일 이름에서 뽑은 이름이면 검색 결과로 순서가 뒤바뀐 것, 아티스트가 빠진 것을 바로잡는다
+      if(t.autoName){const A=nz(hit.artistName),N=nz(hit.trackName),ct=nz(t.title),ca=nz(t.artist);
+        if(ca&&A&&N&&ct.includes(A)&&ca.includes(N)&&!ca.includes(A)){[t.title,t.artist]=[t.artist,t.title];changed=true}
+        else if(!ca&&near(hit)){t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true}
+        artist=cleanQ(t.artist)}
+      if(!t.cover&&hit.artworkUrl100){const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
+        if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!t.album&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'')}}
+    }
+    t.autoName=false;
   }catch(e){ok=false}}
+  const title2=cleanQ(t.title);
   if(!t.lyrics){try{
-    const q=new URLSearchParams({track_name:title});if(artist)q.set('artist_name',artist);
+    const q=new URLSearchParams({track_name:title2});if(artist)q.set('artist_name',artist);
     const r=await fetch('https://lrclib.net/api/search?'+q);
     if(r.ok){const dd=x=>Math.abs((x.duration||0)-t.duration);
       const cand=(await r.json()).filter(x=>x.syncedLyrics||x.plainLyrics).sort((a,b)=>(dd(a)<4?0:1)-(dd(b)<4?0:1)||(!!b.syncedLyrics-!!a.syncedLyrics)||dd(a)-dd(b));
@@ -329,10 +357,9 @@ $('#file').addEventListener('change',async e=>{
     toast(`저장하는 중 ${i+1}/${files.length}`);
     const d=await durationOf(f);
     if(d<0){bad++;continue}
-    let name=f.name.replace(/\.[^.]+$/,'').trim(),artist='';
-    const m=name.match(/^(.+?)\s+-\s+(.+)$/);if(m){artist=m[1].trim();name=m[2].trim()}
+    const pn=parseName(f.name);
     const tg=await readTags(f).catch(()=>({}));
-    const t={id:uid(),title:tg.title||name,artist:tg.artist||artist,album:tg.album||(S.tab==='albums'&&S.album&&S.album!==NOALB?S.album:''),duration:d,size:f.size,fname:f.name,addedAt:Date.now()+i};
+    const t={id:uid(),title:tg.title||pn.title||f.name,artist:tg.artist||pn.artist,autoName:!tg.title,album:tg.album||(S.tab==='albums'&&S.album&&S.album!==NOALB?S.album:''),duration:d,size:f.size,fname:f.name,addedAt:Date.now()+i};
     if(tg.pic)t.cover=await toCover(tg.pic).catch(()=>null);
     if(!t.cover)delete t.cover;
     if(lrcs.has(base(f.name)))t.lyrics=(await lrcs.get(base(f.name)).text().catch(()=>''))||undefined;
@@ -446,7 +473,7 @@ const albumNames=()=>[...new Set(S.tracks.map(t=>t.album).filter(Boolean))].sort
 const folderNames=()=>[...new Set(S.playlists.map(p=>p.folder).filter(Boolean))].sort();
 async function editTrack(id){
   const t=T(id);const r=await form('곡 정보',[{label:'제목',value:t.title},{label:'아티스트',value:t.artist},{label:'앨범',value:t.album,list:albumNames(),ph:'앨범 이름을 쓰면 앨범 탭에 묶여요'}]);
-  if(!r)return;t.title=r[0]||t.title;t.artist=r[1];t.album=r[2];await dbPut('tracks',t);render();syncNow();
+  if(!r)return;t.title=r[0]||t.title;t.artist=r[1];t.album=r[2];t.autoName=false;await dbPut('tracks',t);render();syncNow();
 }
 let imgTarget=null;
 function pickCover(ids){imgTarget=ids;$('#img').click()}
@@ -614,7 +641,10 @@ $('#app').addEventListener('click',async e=>{
   try{db=await openDB();[S.tracks,S.playlists,S.plays]=await Promise.all([dbAll('tracks'),dbAll('playlists'),dbAll('plays')]);S.tracks.forEach(setCov)}
   catch(e){$('#main').innerHTML=`<div class="empty"><b>저장소를 열 수 없어요</b>사생활 보호 모드(시크릿 탭)에서는 곡을 저장할 수 없어요. 일반 탭에서 열어 주세요.</div>`;return}
   render();syncNow();
-  queueMeta(S.tracks.filter(t=>!t.cover||!t.lyrics).map(t=>t.id));
+  for(const t of S.tracks)if(t.autoName===undefined&&t.fname){const raw=t.fname.replace(/\.[^.]+$/,'').trim(),pn=parseName(t.fname);
+    if(t.title===raw&&!t.artist){t.title=pn.title||raw;t.artist=pn.artist;t.autoName=true;delete t.metaTried;dbPut('tracks',t).catch(()=>{})}}
+  render();
+  queueMeta(S.tracks.filter(t=>!t.cover||!t.lyrics||t.autoName).map(t=>t.id));
   if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
 </script>
