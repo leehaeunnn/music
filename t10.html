@@ -1,12 +1,12 @@
-<!DOCTYPE html><meta charset="utf-8"><title>t10</title><pre id="o">running</pre><script>
-function jsonp(url){return new Promise((res,rej)=>{const cb='__jp'+Math.random().toString(36).slice(2),sc=document.createElement('script');const done=()=>{delete window[cb];sc.remove()};window[cb]=d=>{done();res(d)};sc.onerror=()=>{done();rej(new Error('jsonp'))};sc.src=url+'&output=jsonp&callback='+cb;document.head.appendChild(sc);setTimeout(()=>{if(window[cb]){done();rej(new Error('timeout'))}},10000)})}
-const out=[];const put=(k,v)=>{out.push(k+': '+v);document.getElementById('o').textContent='running\n'+out.join('\n')};
+<!DOCTYPE html><meta charset="utf-8"><title>t11</title><pre id="o">running</pre><script>
+function jsonp(url){return new Promise((res,rej)=>{const cb='__jp'+Math.random().toString(36).slice(2),sc=document.createElement('script');const done=()=>{delete window[cb];sc.remove()};window[cb]=d=>{done();res(d)};sc.onerror=()=>{done();rej(new Error('jsonp'))};sc.src=url+(url.includes('?')?'&':'?')+'output=jsonp&callback='+cb;document.head.appendChild(sc);setTimeout(()=>{if(window[cb]){done();rej(new Error('timeout'))}},10000)})}
+const out=[];const put=(k,v)=>{out.push(k+': '+v)};
 (async()=>{
-for(const q of ['노엘 guilty pleasure','NO:EL guilty pleasure','NOEL guilty pleasure','guilty pleasure 노엘 장용준']){
- for(const c of ['KR','US','JP']){try{const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term:q,entity:'song',limit:'5',country:c}));const l=(await r.json()).results||[];put('itunes '+c+' ['+q+']',l.length+' '+l.slice(0,3).map(x=>x.artistName+'|'+x.trackName).join(' ; '))}catch(e){put('itunes '+c,'ERR '+e)}}
- try{const d=await jsonp('https://api.deezer.com/search?q='+encodeURIComponent(q)+'&limit=5');put('deezer ['+q+']',(d.data||[]).length+' '+(d.data||[]).slice(0,4).map(x=>x.artist.name+'|'+x.title+'|'+x.album.title).join(' ; '))}catch(e){put('deezer','ERR '+e)}
- try{const r=await fetch('https://musicbrainz.org/ws/2/recording?fmt=json&limit=5&query='+encodeURIComponent(q));const j=await r.json();put('mb ['+q+']',(j.recordings||[]).length+' '+(j.recordings||[]).slice(0,3).map(x=>(x['artist-credit']||[]).map(a=>a.name).join(',')+'|'+x.title+'|'+((x.releases||[])[0]||{}).title).join(' ; '))}catch(e){put('mb','ERR '+e)}
- try{const r=await fetch('https://lrclib.net/api/search?'+new URLSearchParams({q}));const j=await r.json();put('lrclib ['+q+']',Array.isArray(j)?j.length+' '+j.slice(0,3).map(x=>x.artistName+'|'+x.trackName+'|'+x.albumName).join(' ; '):'notarray')}catch(e){put('lrclib','ERR '+e)}
- await new Promise(r=>setTimeout(r,1100));
-}
+for(const c of ['US','KR']){try{
+ const r=await fetch('https://itunes.apple.com/search?'+new URLSearchParams({term:'NO:EL',entity:'musicArtist',limit:'5',country:c}));const l=(await r.json()).results||[];put('artists '+c,l.map(x=>x.artistName+'#'+x.artistId).join(' ; '));
+ const a=l.find(x=>/NO:EL/i.test(x.artistName));if(a){const r2=await fetch('https://itunes.apple.com/lookup?'+new URLSearchParams({id:a.artistId,entity:'song',limit:'200',country:c}));const s=((await r2.json()).results||[]).filter(x=>x.wrapperType==='track');put('songs '+c,s.length+' total; guilty: '+s.filter(x=>/guilt|pleasure|길티/i.test(x.trackName+x.collectionName)).map(x=>x.trackName+'|'+x.collectionName).join(' ; ')+' ; sample: '+s.slice(0,12).map(x=>x.trackName).join(', '));
+  const r3=await fetch('https://itunes.apple.com/lookup?'+new URLSearchParams({id:a.artistId,entity:'album',limit:'200',country:c}));const al=((await r3.json()).results||[]).filter(x=>x.wrapperType==='collection');put('albums '+c,al.length+': '+al.map(x=>x.collectionName).join(', '))}
+}catch(e){put('err '+c,String(e))}}
+try{const d=await jsonp('https://api.deezer.com/search/artist?q='+encodeURIComponent('NO:EL')+'&limit=5');put('dz artists',(d.data||[]).map(x=>x.name+'#'+x.id+'('+x.nb_album+')').join(' ; '));
+ const d2=await jsonp('https://api.deezer.com/search?q='+encodeURIComponent('artist:"NO:EL" track:"guilty pleasure"')+'&limit=5');put('dz adv',(d2.data||[]).map(x=>x.artist.name+'|'+x.title).join(' ; ')||'0')}catch(e){put('dz err',String(e))}
 document.getElementById('o').textContent='DONE\n'+out.join('\n')})()</script>
