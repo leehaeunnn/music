@@ -168,7 +168,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <script>
 'use strict';
-const VER=15;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
+const VER=16;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
 const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
 // 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
@@ -182,6 +182,8 @@ if(swOK){const had=!!navigator.serviceWorker.controller;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const fmt=s=>{if(!isFinite(s)||s<0)s=0;s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,'0');return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
+// 초를 '1시간 2분 3초'처럼 적는다
+const ms=s=>{s=Math.round(s||0);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return (h?h+'시간 ':'')+(h||m?m+'분 ':'')+x+'초'};
 const hue=s=>{let h=0;for(const c of String(s))h=(h*31+c.codePointAt(0))%360;return h};
 const tileStyle=k=>`background:linear-gradient(135deg,hsl(${hue(k)} 55% 42%),hsl(${(hue(k)+40)%360} 60% 28%))`;
 const initial=s=>esc([...String(s||'?').trim()][0]||'?');
@@ -328,11 +330,16 @@ function lrclib(params){return lrLane(async()=>{
   throw new Error('lrclib');
 })}
 const cleanQ=s=>String(s||'').replace(/[\[\(【「][^\]\)】」]*[\]\)】」]/g,' ').replace(/\b(official|lyrics?|audio|video|m\/?v)\b|가사|뮤직비디오|공식/gi,' ').replace(/\s+/g,' ').trim();
+const hg=s=>(String(s||'').match(/[가-힣]/g)||[]).length;
+const lyrText=x=>x.plainLyrics||x.syncedLyrics||'';
 // 돌려주는 값: true 새로 찾음, 'err' 검색 서버 오류, false 맞는 게 없음
-async function autoMeta(id,force){
+// opts.pick: 사용자가 검색 결과에서 직접 고른 곡. 이름, 앨범, 표지를 그 곡으로 바꾸고 가사도 다시 찾는다.
+async function autoMeta(id,force,opts={}){
   const t=T(id);if(!t||!navigator.onLine)return false;
-  if(!force&&t.metaTried&&Date.now()-t.metaTried<7*864e5)return false;
-  if(t.cover&&t.lyrics&&!t.autoName)return false;
+  if(!opts.pick){
+    if(!force&&t.metaTried&&Date.now()-t.metaTried<7*864e5)return false;
+    if(t.cover&&t.lyrics&&!t.autoName&&!t.lyrRecheck)return false;
+  }
   if(!cleanQ(t.title))return false;
   let changed=false,ok=true,ref=null,al=[],lists=[];
   const paint=()=>{if(T(id)){render();syncNow()}};
@@ -340,16 +347,16 @@ async function autoMeta(id,force){
   const tm=(a,b)=>{a=nz(a);b=nz(b);return a.length>1&&b.length>1&&(a.includes(b)||b.includes(a))};
   const am=(name,artist)=>!!artist&&(tm(name,artist)||al.some(x=>tm(name,x)));
   const near=(x,dur)=>dur>0&&x.trackTimeMillis&&Math.abs(x.trackTimeMillis/1000-dur)<6;
-  // 확실한 일치: 제목과 가수가 둘 다 맞는 결과. 가수를 모를 때는 제목과 곡 길이가 맞는 결과.
+  // 확실한 일치만 쓴다: 제목과 가수가 둘 다 맞는 결과. 가수를 모를 때는 제목과 곡 길이가 맞는 결과.
   const strong=(list,title,artist,dur)=>{const c=list.filter(x=>tm(x.trackName,title)&&(artist?am(x.artistName,artist):near(x,dur)));return c.find(x=>near(x,dur))||c[0]||null};
   // 정식 음원의 곡 길이를 알 때: 가수가 맞고 길이가 맞는 결과
   const byDur=(list,artist,dur)=>list.find(x=>am(x.artistName,artist)&&near(x,dur))||null;
-  // 다른 나라 스토어는 첫 스토어에서 못 찾았을 때만 묻는다 (요청 수를 줄여야 서버가 거절하지 않는다)
   const first=async term=>{const a=await itunes(term);lists.push(a);return a};
   const second=async term=>{const b=await itunesIn(term,other()).catch(()=>[]);lists.push(b);return b};
-  const setCover=async(hit,noAlbum)=>{if(t.cover||!hit.artworkUrl100)return;const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
-    if(c&&T(id)){t.cover=c;setCov(t);changed=true;if(!noAlbum&&!t.album&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'');paint()}};
-  // 1단계: 표지와 이름. 스토어에 등록된 이름(영어 이름인 경우가 많다)도 기억해 두었다가 가사 검색에 쓴다.
+  const setCover=async(hit,replace)=>{if((t.cover&&!replace)||!hit.artworkUrl100)return;const c=await coverFromUrl(hit.artworkUrl100.replace('100x100bb','600x600bb')).catch(()=>null);
+    if(c&&T(id)){t.cover=c;setCov(t);changed=true;if((replace||!t.album)&&hit.collectionName)t.album=hit.collectionName.replace(/\s*-\s*(Single|EP)$/i,'');paint()}};
+  const adopt=hit=>{t.altArtist=hit.artistName||'';t.altTitle=hit.trackName||'';if(hit.trackTimeMillis)t.refDur=Math.round(hit.trackTimeMillis/1000)};
+  // 1단계: 표지와 이름
   const findCover=async()=>{if(t.cover&&!t.autoName&&(t.lyrics||t.altTitle))return;try{
     let title=cleanQ(t.title),artist=cleanQ(t.artist);
     al=await aliasOf(artist).catch(()=>[]);
@@ -366,57 +373,88 @@ async function autoMeta(id,force){
     let hit=strong(l1,title,artist,t.duration);
     if(!hit){l2=await second(term);hit=strong(l2,title,artist,t.duration)}
     if(hit){
-      t.altArtist=hit.artistName||'';t.altTitle=hit.trackName||'';
+      adopt(hit);
       if(t.autoName&&!nz(t.artist)){const N=nz(hit.trackName),ct=nz(t.title);t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true;paint()}
       await setCover(hit);
     }
     t.autoName=false;
   }catch(e){ok=false}};
-  // 2단계: 가사. 한글 이름으로 안 나오면 영어 등록명, 그다음 통합 검색, 마지막으로 제목만으로 찾는다.
-  const findLyrics=async()=>{if(t.lyrics)return;try{
+  // 2단계: 가사. 한글 가사가 있으면 발음을 영어로 옮겨 적은 가사 대신 한글 가사를 쓴다.
+  const findLyrics=async()=>{if(t.lyrics&&!t.lyrRecheck)return;try{
     const title=cleanQ(t.title),artist=cleanQ(t.artist),aa=cleanQ(t.altArtist),at=cleanQ(t.altTitle);
     const tries=[],seen=new Set();const add=o=>{const k=JSON.stringify(o);if(!seen.has(k)){seen.add(k);tries.push(o)}};
     if(artist)add({track_name:title,artist_name:artist});
     for(const x of al)add({track_name:title,artist_name:x});
     if(aa&&at)add({track_name:at,artist_name:aa});
+    if(aa&&aa!==artist)add({track_name:title,artist_name:aa});
     if(artist)add({q:(artist+' '+title).trim()});
+    if(aa&&at)add({q:(aa+' '+at).trim()});
     for(const x of al)add({q:(x+' '+title).trim()});
     add({track_name:title});
-    const dd=x=>Math.abs((x.duration||0)-t.duration);let loose=null,txt='';
+    const canon=t.refDur||t.duration,dd=x=>Math.abs((x.duration||0)-canon),fits=x=>Math.abs((x.duration||0)-t.duration)<4;
     const TL=x=>tm(x.trackName,title)||(at&&tm(x.trackName,at)),AL=x=>am(x.artistName,artist)||(aa&&tm(x.artistName,aa));
-    while(tries.length&&!txt){
-      const cand=(await lrclib(tries.shift())).filter(x=>(x.syncedLyrics||x.plainLyrics)&&TL(x)&&(AL(x)||!artist));
-      // 길이까지 맞으면 시간 맞춤 가사를 쓴다
-      const exact=cand.filter(x=>dd(x)<4).sort((a,b)=>(!!b.syncedLyrics-!!a.syncedLyrics)||dd(a)-dd(b))[0];
-      if(exact){txt=exact.syncedLyrics||exact.plainLyrics;ref=exact}
-      else if(!loose&&artist)loose=cand.filter(x=>x.plainLyrics).sort((a,b)=>dd(a)-dd(b))[0]||null;
+    const wantKo=t.lyrRecheck||hg(t.title+t.artist)>0;   // 한국 노래면 한글 가사가 나올 때까지 계속 찾는다
+    const all=[];
+    while(tries.length){
+      const cand=(await lrclib(tries.shift())).filter(x=>lyrText(x)&&TL(x)&&(AL(x)||!artist));
+      all.push(...cand);
+      const good=cand.filter(x=>dd(x)<4||artist);
+      if(good.some(x=>hg(lyrText(x))>=10)||(!wantKo&&good.length))break;
     }
-    // 길이가 다른 버전의 시간 맞춤 가사는 박자가 어긋나므로 글 가사만 쓴다
-    if(!txt&&loose){txt=loose.plainLyrics;ref=loose}
-    if(txt&&T(id)){t.lyrics=txt;changed=true;paint()}
+    const ko=all.filter(x=>hg(lyrText(x))>=10),pool=ko.length?ko:(t.lyrRecheck?[]:all);
+    // 내 파일 길이와 맞는 것만 시간 맞춤 가사로 쓴다. 길이가 다르면 박자가 어긋나므로 글 가사만 쓴다.
+    const best=pool.filter(x=>dd(x)<4).sort((a,b)=>(fits(b)&&!!b.syncedLyrics)-(fits(a)&&!!a.syncedLyrics)||dd(a)-dd(b))[0]
+      ||(artist?pool.filter(x=>x.plainLyrics).sort((a,b)=>dd(a)-dd(b))[0]:null);
+    if(best){const txt=fits(best)&&best.syncedLyrics?best.syncedLyrics:(best.plainLyrics||(fits(best)?best.syncedLyrics:''));
+      if(txt&&T(id)){t.lyrics=txt;ref=best;changed=true;paint()}}
+    t.lyrRecheck=false;
   }catch(e){ok=false}};
-  // 3단계: 표지가 아직 없으면 가사 쪽에서 알아낸 정식 이름과 곡 길이로 다시 찾는다 (영상에서 온 파일은 길이가 달라서 1단계에서 못 맞춘다).
-  // 그래도 없으면 그 가수의 결과 중 맨 위 것의 표지만 쓴다. 이때는 다른 곡의 표지일 수 있어서 앨범 이름은 건드리지 않는다.
-  const lastCover=async()=>{if(t.cover)return;try{
+  // 3단계: 표지가 아직 없으면 가사 쪽에서 알아낸 정식 이름과 곡 길이로 다시 찾는다.
+  // 그래도 확실한 결과가 없으면 표지를 비워 둔다 (같은 가수의 다른 곡 표지를 붙이던 방식은 뺐다).
+  const lastCover=async()=>{if(t.cover||!ref)return;try{
     const artist=cleanQ(t.artist);
-    if(ref){
-      al=[...new Set([...al,artist,cleanQ(t.altArtist),ref.artistName].filter(Boolean))];
-      let hit=null;for(const l of lists)hit=hit||byDur(l,artist||ref.artistName,ref.duration);
-      if(!hit){const term=(ref.artistName+' '+ref.trackName).trim(),l1=await first(term);
-        hit=strong(l1,ref.trackName,ref.artistName,ref.duration)||byDur(l1,ref.artistName,ref.duration);
-        if(!hit){const l2=await second(term);hit=strong(l2,ref.trackName,ref.artistName,ref.duration)||byDur(l2,ref.artistName,ref.duration)}}
-      if(hit){if(!t.altTitle){t.altArtist=hit.artistName||'';t.altTitle=hit.trackName||''}await setCover(hit)}
-    }
-    if(!t.cover&&artist){
-      let hit=null;for(const l of lists)hit=hit||l.find(x=>am(x.artistName,artist))||null;
-      if(hit)await setCover(hit,true);
-    }
+    al=[...new Set([...al,artist,cleanQ(t.altArtist),ref.artistName].filter(Boolean))];
+    let hit=null;for(const l of lists)hit=hit||byDur(l,artist||ref.artistName,ref.duration);
+    if(!hit){const term=(ref.artistName+' '+ref.trackName).trim(),l1=await first(term);
+      hit=strong(l1,ref.trackName,ref.artistName,ref.duration)||byDur(l1,ref.artistName,ref.duration);
+      if(!hit){const l2=await second(term);hit=strong(l2,ref.trackName,ref.artistName,ref.duration)||byDur(l2,ref.artistName,ref.duration)}}
+    if(hit){if(!t.altTitle)adopt(hit);await setCover(hit)}
   }catch(e){}};
-  await findCover();await findLyrics();await lastCover();
+  if(opts.pick){
+    const h=opts.pick;t.title=h.trackName||t.title;t.artist=h.artistName||t.artist;t.autoName=false;adopt(h);changed=true;
+    delete t.lyrics;paint();
+    await setCover(h,true);
+    al=await aliasOf(cleanQ(t.artist)).catch(()=>[]);
+    await findLyrics();
+  }else{await findCover();await findLyrics();await lastCover()}
   if(!T(id))return false;
   if(ok)t.metaTried=Date.now();
   if(ok||changed)await dbPut('tracks',t).catch(()=>{});
   return changed?true:(ok?false:'err');
+}
+// 사용자가 직접 검색해서 맞는 곡을 고르는 화면
+async function findSong(id){
+  const t=T(id);if(!t)return;
+  if(!navigator.onLine){toast('인터넷에 연결돼 있을 때만 검색할 수 있어요');return}
+  const sh=$('#sheet');
+  sh.innerHTML=`<h3>맞는 곡을 골라 주세요. 고르면 제목, 가수, 앨범, 표지가 그 곡으로 바뀌고 가사도 다시 찾아요.</h3>
+    <form id="fsf" style="flex-direction:row;gap:8px"><input id="fsq" type="search" value="${esc((cleanQ(t.artist)+' '+cleanQ(t.title)).trim())}" placeholder="가수와 제목" autocomplete="off"><button class="hbtn ac" style="flex:none">검색</button></form>
+    <div id="fsr"></div>`;
+  $('#ov').style.display='flex';
+  let last=[];
+  const go=async()=>{const q=$('#fsq').value.trim();if(!q)return;$('#fsr').innerHTML='<div class="empty" style="padding:30px">검색 중이에요</div>';
+    try{
+      const [a,b]=await Promise.all([itunesIn(q,'KR').catch(()=>[]),itunesIn(q,'US').catch(()=>[])]);
+      const seen=new Set();last=[...a,...b].filter(x=>x.trackName&&!seen.has(x.trackId)&&seen.add(x.trackId));
+      if(!$('#fsr'))return;
+      $('#fsr').innerHTML=last.length?last.map((x,i)=>`<div class="row" data-i="${i}"><div class="tile" style="background:var(--bg3) url('${esc(x.artworkUrl100||'')}') center/cover"></div>
+        <div class="meta"><div class="t1">${esc(x.trackName)}</div><div class="t2">${esc(x.artistName||'')}${x.collectionName?' / '+esc(x.collectionName):''}</div></div><span class="dur">${fmt((x.trackTimeMillis||0)/1000)}</span></div>`).join('')
+        :'<div class="empty" style="padding:30px">결과가 없어요. 검색어를 바꿔 보세요 (영어 이름으로도 해 보세요)</div>';
+    }catch(e){if($('#fsr'))$('#fsr').innerHTML='<div class="empty" style="padding:30px">검색 서버가 응답하지 않아요. 잠시 뒤 다시 해 주세요</div>'}};
+  $('#fsf').onsubmit=e=>{e.preventDefault();go()};
+  $('#fsr').onclick=e=>{const r=e.target.closest('[data-i]');if(!r)return;const hit=last[+r.dataset.i];closeSheet();toast('바꾸는 중이에요',true);
+    autoMeta(id,true,{pick:hit}).then(()=>{const x=T(id);toast(x&&x.lyrics?'바꿨어요':'이름과 표지를 바꿨어요. 가사는 찾지 못했어요')})};
+  go();
 }
 // 한 번에 세 곡씩 찾는다. 지금 재생하는 곡은 줄 맨 앞으로 보낸다.
 const metaQ=[];let metaRun=0,metaDone=null;
@@ -427,7 +465,7 @@ function pumpMeta(){
 function queueMeta(ids,front){for(const id of ids){const i=metaQ.findIndex(j=>j.id===id);if(i>=0){if(!front)continue;metaQ.splice(i,1)}front?metaQ.unshift({id}):metaQ.push({id})}pumpMeta()}
 function refetchAll(){
   if(!navigator.onLine){toast('인터넷에 연결돼 있을 때만 찾을 수 있어요');return}
-  const ids=S.tracks.filter(t=>!t.cover||!t.lyrics).map(t=>t.id);if(!ids.length){toast('모든 곡에 표지와 가사가 있어요');return}
+  const ids=S.tracks.filter(t=>!t.cover||!t.lyrics||t.lyrRecheck).map(t=>t.id);if(!ids.length){toast('모든 곡에 표지와 가사가 있어요');return}
   let k=0,err=0;metaQ.length=0;
   const show=()=>toast(`표지와 가사 찾는 중 ${k}/${ids.length} (한 곡에 몇 초씩 걸려요)`,true);
   for(const id of ids)metaQ.push({id,force:true,done:c=>{k++;if(c==='err')err++;
@@ -497,7 +535,8 @@ async function preload(){const n=nextIdx(true);if(n>=0)await urlFor(S.queue[n]);
 let acc=0,lastT=null,accId=null;   // 실제로 들은 시간을 재서 30초 이상(또는 곡의 절반 이상) 들은 것만 기록한다
 function commit(){
   const t=T(accId);
-  if(t&&(acc>=30||(t.duration>0&&acc>=t.duration*.5))){const p={t:accId,at:Date.now(),sec:Math.round(acc)};S.plays.push(p);dbPut('plays',p).catch(()=>{})}
+  // 들은 시간은 1초 이상이면 전부 적고, 재생 횟수는 30초 이상(또는 곡의 절반 이상) 들었을 때만 1회로 센다
+  if(t&&acc>=1){const p={t:accId,at:Date.now(),sec:Math.round(acc),c:(acc>=30||(t.duration>0&&acc>=t.duration*.5))?1:0};S.plays.push(p);dbPut('plays',p).catch(()=>{})}
   acc=0;lastT=null;
 }
 addEventListener('pagehide',commit);
@@ -620,10 +659,12 @@ async function setAlbum(ids){const r=await form(`${ids.length}곡의 앨범 지�
 async function movePl(p,id,d){const i=p.trackIds.indexOf(id),j=i+d;if(j<0||j>=p.trackIds.length)return;[p.trackIds[i],p.trackIds[j]]=[p.trackIds[j],p.trackIds[i]];await dbPut('playlists',p);render()}
 function trackMenu(id){
   const t=T(id);if(!t)return;const p=S.tab==='playlists'&&S.pl?S.playlists.find(x=>x.id===S.pl):null;const inPl=p&&p.trackIds.includes(id);
-  menu(t.title,[
+  const mine=S.plays.filter(p=>p.t===id),tot=mine.reduce((a,p)=>a+p.sec,0),n=mine.filter(p=>p.c!==0).length;
+  menu(t.title+(tot?` (지금까지 ${ms(tot)}, ${n}회)`:''),[
     {label:'다음에 재생',fn:()=>playNext(id)},
     {label:'재생목록에 담기',fn:()=>pickPlaylist([id])},
     {label:'곡 정보 수정 (제목, 아티스트, 앨범)',fn:()=>editTrack(id)},
+    {label:'검색해서 맞는 곡 고르기',fn:()=>findSong(id)},
     {label:'표지와 가사 자동으로 찾기',fn:()=>{if(!navigator.onLine){toast('인터넷에 연결돼 있을 때만 찾을 수 있어요');return}toast('찾는 중이에요');autoMeta(id,true).then(c=>{const x=T(id);if(!x)return;const m=[x.cover?'표지 있음':'표지 못 찾음',x.lyrics?'가사 있음':'가사 못 찾음'].join(', ');toast(c==='err'?'검색 서버가 응답하지 않았어요. 잠시 뒤 다시 눌러 주세요 ('+m+')':m)})}},
     {label:'표지 이미지 직접 고르기',fn:()=>pickCover([id])},
     {label:t.lyrics?'가사 수정':'가사 넣기',fn:()=>editLyrics(id)},
@@ -654,7 +695,7 @@ function trackRows(list,o={}){
     ${sel?'':`<button class="more" data-more="${t.id}" aria-label="더보기">${I.more}</button>`}</div>`}).join('');
 }
 let ctx=[],lastVK='';   // 지금 화면에 보이는 곡 순서. 곡을 누르면 이 순서대로 이어서 재생한다.
-function render(){
+function render(keepBar){
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.tab===S.tab));
   rebuildAC();
   const vk=[S.tab,S.album,S.pl].join('|'),keepTop=vk===lastVK?$('#main').scrollTop:0;lastVK=vk;
@@ -686,19 +727,19 @@ function render(){
     const now=new Date(),D=864e5;
     const st={week:Date.now()-7*D,month:new Date(now.getFullYear(),now.getMonth(),1).getTime(),year:new Date(now.getFullYear(),0,1).getTime(),all:0}[S.per];
     const lab={week:'최근 7일',month:`${now.getFullYear()}년 ${now.getMonth()+1}월`,year:`${now.getFullYear()}년`,all:'전체 기간'}[S.per];
-    const human=s=>{const hh=Math.floor(s/3600),mm=Math.round(s%3600/60);return hh?`${hh}시간 ${mm}분`:`${mm}분`};
+    const human=ms;
     const pl=S.plays.filter(p=>p.at>=st&&T(p.t));
     const cnt=new Map(),sec=new Map(),art=new Map(),hrs=Array(24).fill(0),last=new Map();let total=0;
     for(const p of S.plays)if((last.get(p.t)||0)<p.at)last.set(p.t,p.at);
-    for(const p of pl){cnt.set(p.t,(cnt.get(p.t)||0)+1);sec.set(p.t,(sec.get(p.t)||0)+p.sec);const a=T(p.t).artist||'알 수 없는 아티스트';art.set(a,(art.get(a)||0)+p.sec);hrs[new Date(p.at).getHours()]+=p.sec;total+=p.sec}
-    const top=[...cnt.keys()].sort((a,b)=>cnt.get(b)-cnt.get(a)||sec.get(b)-sec.get(a)).slice(0,10).map(T);
+    let nplay=0;for(const p of pl){const c=p.c===0?0:1;nplay+=c;cnt.set(p.t,(cnt.get(p.t)||0)+c);sec.set(p.t,(sec.get(p.t)||0)+p.sec);const a=T(p.t).artist||'알 수 없는 아티스트';art.set(a,(art.get(a)||0)+p.sec);hrs[new Date(p.at).getHours()]+=p.sec;total+=p.sec}
+    const top=[...cnt.keys()].sort((a,b)=>sec.get(b)-sec.get(a)||cnt.get(b)-cnt.get(a)).map(T);
     const topArt=[...art].sort((a,b)=>b[1]-a[1]).slice(0,5);
     const rec=S.tracks.filter(t=>!((last.get(t.id)||0)>Date.now()-30*D)).sort((a,b)=>(last.get(a.id)||0)-(last.get(b.id)||0)||a.addedAt-b.addedAt).slice(0,8);
     ctx=[...new Set([...top,...rec].map(t=>t.id))];
     h=`<h1>결산</h1>`;
     b=[['week','7일'],['month','이번 달'],['year','올해'],['all','전체']].map(([k,l])=>`<button class="hbtn${S.per===k?' ac':''}" data-per="${k}" style="flex:1">${l}</button>`).join('');
-    m=(pl.length?`<div class="sum"><b>${lab}</b>에 <b>${human(total)}</b> 동안 <b>${cnt.size}곡</b>을 <b>${pl.length}번</b> 들었어요. 가장 많이 들은 시간대는 <b>${hrs.indexOf(Math.max(...hrs))}시</b>예요.</div>
-      <div class="sec">내 차트</div>${trackRows(top,{rank:true,right:t=>cnt.get(t.id)+'회'})}
+    m=(pl.length?`<div class="sum"><b>${lab}</b>에 <b>${human(total)}</b> 동안 <b>${cnt.size}곡</b>을 <b>${nplay}번</b> 들었어요. 가장 많이 들은 시간대는 <b>${hrs.indexOf(Math.max(...hrs))}시</b>예요.</div>
+      <div class="sec">내 차트 (곡별 재생 시간)</div>${trackRows(top,{rank:true,right:t=>ms(sec.get(t.id))+', '+cnt.get(t.id)+'회'})}
       <div class="sec">많이 들은 아티스트</div>${topArt.map(([a,s],i)=>`<div class="row"><span class="rank">${i+1}</span><div class="meta"><div class="t1">${esc(a)}</div></div><span class="dur">${human(s)}</span></div>`).join('')}`
       :`<div class="empty"><b>${lab} 기록이 아직 없어요</b>곡을 30초 이상 들으면 여기에 쌓여서 내 차트와 결산이 만들어져요.</div>`)
       +(rec.length?`<div class="sec">오랜만에 들어볼 곡</div>${trackRows(rec)}`:'')
@@ -719,11 +760,12 @@ function render(){
         :`<div class="empty"><b>재생목록이 없어요</b>'새 재생목록'으로 만들고, 폴더 이름을 적으면 폴더별로 묶여요.</div>`;
     }
   }
-  hd.innerHTML=h;bar.innerHTML=b;bar.style.display=b?'flex':'none';main.innerHTML=m;main.scrollTop=keepTop;
+  hd.innerHTML=h;if(!(keepBar===true&&$('#q'))){bar.innerHTML=b;bar.style.display=b?'flex':'none'}main.innerHTML=m;main.scrollTop=keepTop;
   const sb=$('#selbar');
   if(S.sel){sb.style.display='flex';sb.innerHTML=`<button data-act="selall">${S.sel.size===ctx.length&&ctx.length?'전체 해제':'전체 선택'}</button><button data-act="seladd">재생목록에 담기</button><button data-act="selalb">앨범 지정</button><button data-act="seldel" style="color:#ff6b6b">삭제</button>`}
   else sb.style.display='none';
-  const qi=$('#q');if(qi)qi.oninput=e=>{S.q=e.target.value;const p=e.target.selectionStart;render();const n=$('#q');n.focus();n.setSelectionRange(p,p)};
+  // 검색 칸은 다시 그리지 않는다. 입력 중에 칸을 새로 만들면 한글이 ㅇㅣㄹㅓㄴ 식으로 풀려서 들어간다.
+  const qi=$('#q');if(qi)qi.oninput=e=>{S.q=e.target.value;render(true)};
 }
 document.querySelector('nav').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(S.tab===b.dataset.tab){S.album=null;S.pl=null}S.tab=b.dataset.tab;S.sel=null;render()});
 $('#app').addEventListener('click',async e=>{
@@ -772,8 +814,21 @@ $('#app').addEventListener('click',async e=>{
     }
     try{localStorage.setItem('mm-mig','3')}catch(e){}
   }
+  if(mig<4){
+    for(const t of S.tracks){let touched=false;
+      // 확실한 일치 없이 '같은 가수의 다른 곡' 표지를 붙였던 것은 지운다. 파일 안에 원래 들어 있던 표지는 다시 꺼내 쓴다.
+      if(t.cover&&!t.altTitle&&t.metaTried){
+        const r=await dbGet('blobs',t.id).catch(()=>null),tg=r?await readTags(r.blob).catch(()=>({})):{};
+        const c=tg.pic?await toCover(tg.pic).catch(()=>null):null;
+        if(c)t.cover=c;else delete t.cover;setCov(t);touched=true}
+      // 한글이 한 글자도 없는 가사는 발음을 영어로 옮긴 것일 수 있으니 한글 가사를 다시 찾아본다
+      if(t.lyrics&&hg(t.lyrics)<10){t.lyrRecheck=true;touched=true}
+      if(touched){delete t.metaTried;await dbPut('tracks',t).catch(()=>{})}
+    }
+    try{localStorage.setItem('mm-mig','4')}catch(e){}
+  }
   render();
-  queueMeta(S.tracks.filter(t=>!t.cover||!t.lyrics||t.autoName).map(t=>t.id));
+  queueMeta(S.tracks.filter(t=>!t.cover||!t.lyrics||t.autoName||t.lyrRecheck).map(t=>t.id));
   if(swOK)navigator.serviceWorker.register('sw.js').then(r=>r.update()).catch(()=>{});
 })();
 </script>
