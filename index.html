@@ -170,7 +170,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <script>
 'use strict';
-const VER=19;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
+const VER=20;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
 const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
 // 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
@@ -326,6 +326,13 @@ function lrclib(params){return lrLane(async()=>{
   }
   throw new Error('lrclib');
 })}
+// 두 번째 가사 서버. 첫 서버에 없는 곡을 여기서 한 번 더 찾는다 (글 가사만 준다).
+const ovhLane=lane(200);
+function ovh(artist,title){return ovhLane(async()=>{
+  const r=await fetchT('https://api.lyrics.ovh/v1/'+encodeURIComponent(artist)+'/'+encodeURIComponent(title),10000);
+  if(r.status===404)return '';if(!r.ok)throw new Error('ovh');
+  return String((await r.json()).lyrics||'').replace(/\r\n/g,'\n').replace(/^Paroles de la chanson.*\n/i,'').trim();
+})}
 // 가수의 곡 목록. 이름에 기호가 있는 가수(NO:EL 등)는 글자 검색으로 곡이 안 나와서, 가수를 먼저 찾고 그 가수의 곡 목록에서 고른다.
 const catCache=new Map();
 async function artistSongs(artist,direct){
@@ -443,6 +450,15 @@ async function autoMeta(id,force,opts={}){
       ||(artist?pool.filter(x=>x.plainLyrics).sort((a,b)=>dd(a)-dd(b))[0]:null);
     if(best){const txt=fits(best)&&best.syncedLyrics?best.syncedLyrics:(best.plainLyrics||(fits(best)?best.syncedLyrics:''));
       if(txt&&T(id)){t.lyrics=txt;ref=best;changed=true;paint()}}
+    // 첫 서버에 없으면 두 번째 서버에 등록명, 내 이름, 영어 이름 순으로 물어본다
+    if(!best){
+      const pairs=[],addp=(a,b)=>{if(a&&b&&!pairs.some(p=>p[0]===a&&p[1]===b))pairs.push([a,b])};
+      addp(aa,at);addp(artist,title);for(const x of al)addp(x,title);addp(aa,title);addp(artist,at);
+      for(const [a,b] of pairs.slice(0,4)){
+        const txt=await ovh(a,b).catch(()=>'');
+        if(txt.length>40&&(!wantKo||hg(txt)>=10)&&T(id)){t.lyrics=txt;changed=true;paint();break}
+      }
+    }
     t.lyrRecheck=false;
   }catch(e){ok=false}};
   // 3단계: 표지가 아직 없으면 가사 쪽에서 알아낸 정식 이름과 곡 길이로 다시 찾는다.
