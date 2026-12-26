@@ -1,0 +1,12 @@
+<!DOCTYPE html><meta charset="utf-8"><title>t15</title><pre id="o">running</pre><script>
+const out=[];
+const hg=s=>(String(s||'').match(/[가-힣]/g)||[]).length;
+const pairs=[['NO:EL','Guilty pleasure'],['노엘','Guilty pleasure'],['Han Yo Han','커트코베인'],['한요한','커트코베인'],['한요한','꺼낼게'],['Han Yo Han','Bumper Car'],['IU','Through the Night'],['아이유','밤편지'],['Han Yohan','The Cafe'],['Coldplay','Yellow']];
+(async()=>{
+for(const [a,t] of pairs){
+ let o=a+'/'+t+' => ';
+ try{const c=new AbortController();setTimeout(()=>c.abort(),12000);const r=await fetch('https://api.lyrics.ovh/v1/'+encodeURIComponent(a)+'/'+encodeURIComponent(t),{signal:c.signal});const j=await r.json().catch(()=>({}));o+='ovh '+r.status+' len '+(j.lyrics||'').length+' hg '+hg(j.lyrics)}catch(e){o+='ovh ERR '+e.name}
+ try{const r=await fetch('https://lrclib.net/api/search?'+new URLSearchParams({q:a+' '+t}));const j=await r.json();o+=' | lrclib q '+(Array.isArray(j)?j.length:'x')}catch(e){o+=' | lrclib ERR'}
+ try{const r=await fetch('https://lrclib.net/api/search?'+new URLSearchParams({track_name:t}));const j=await r.json();o+=' | lrclib title '+(Array.isArray(j)?j.length+' ['+[...new Set(j.slice(0,8).map(x=>x.artistName.slice(0,12)))].join(',')+']':'x')}catch(e){o+=' | ERR'}
+ out.push(o);document.getElementById('o').textContent='running\n'+out.join('\n');await new Promise(r=>setTimeout(r,400))}
+document.getElementById('o').textContent='DONE\n'+out.join('\n')})()</script>
