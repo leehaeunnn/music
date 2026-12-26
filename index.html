@@ -68,6 +68,7 @@ body:not(.playing) .eq i{animation-play-state:paused}
 nav{display:flex;background:rgba(14,14,16,.97);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 nav button{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:8px 0 6px;color:var(--sub);font-size:11px;font-weight:600}
 nav button.on{color:var(--ac)}
+#status{display:none;padding:6px 18px;font-size:12px;color:var(--sub);background:var(--bg2);border-top:1px solid var(--line);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #selbar{display:none;gap:8px;padding:10px 12px;background:var(--bg2);border-top:1px solid var(--line)}
 #selbar button{flex:1;padding:10px 4px;border-radius:10px;background:var(--bg3);font-size:13px;font-weight:600}
 #full{position:fixed;inset:0;z-index:20;display:none;overflow:hidden;background:#000}
@@ -113,7 +114,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
 .rank{width:22px;text-align:center;font-weight:800;font-size:16px;flex:none}
 .sum{padding:4px 18px;font-size:19px;font-weight:600;line-height:1.6;color:var(--sub);letter-spacing:-.2px}
 .sum b{color:var(--tx);font-weight:800}
-#toast{position:fixed;left:50%;bottom:160px;transform:translateX(-50%);background:rgba(58,58,66,.96);color:#fff;padding:11px 18px;border-radius:12px;font-size:14px;font-weight:600;z-index:40;display:none;max-width:86%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+#toast{pointer-events:none;position:fixed;left:50%;bottom:160px;transform:translateX(-50%);background:rgba(58,58,66,.96);color:#fff;padding:11px 18px;border-radius:12px;font-size:14px;font-weight:600;z-index:40;display:none;max-width:86%;text-align:center;box-shadow:0 8px 24px rgba(0,0,0,.4)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -122,6 +123,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
   <header id="hd"></header>
   <div id="bar"></div>
   <div id="main"></div>
+  <div id="status"></div>
   <div id="selbar"></div>
   <div id="mini">
     <div id="mprog"></div>
@@ -168,7 +170,7 @@ body:not(.playing) #ftile{transform:scale(.84)}
 
 <script>
 'use strict';
-const VER=17;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
+const VER=18;   // 화면에 보이는 버전 번호. 결산 탭 맨 아래에 나온다.
 const $=s=>document.querySelector(s);
 const swOK='serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost');
 // 새 버전을 받으면 스스로 새로 고친다. 재생 중이면 끊지 않고 알림만 띄운다.
@@ -287,53 +289,65 @@ const nz=s=>String(s||'').toLowerCase().replace(/[\s\p{P}\p{S}]/gu,'');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 // 응답이 없는 요청은 12초 뒤에 끊는다. 안 끊으면 한 곡에서 멈춰서 뒤의 곡들이 전부 기다리게 된다.
 const fetchT=(url,ms=12000)=>{const c=new AbortController(),h=setTimeout(()=>c.abort(),ms);return fetch(url,{signal:c.signal}).finally(()=>clearTimeout(h))};
-// 검색 서버마다 한 번에 한 요청씩만 보낸다. 몰아서 보내면 서버가 요청을 거절해서 오히려 못 찾는다.
 const lane=gap=>{let p=Promise.resolve();return fn=>{const r=p.then(fn);p=r.catch(()=>{}).then(()=>sleep(gap));return r}};
-const itLane=lane(150),lrLane=lane(250);
-// 표지 검색. 지난번에 결과가 나온 스토어부터 묻고, 요청이 많다고 거절당하면 잠깐 쉬었다가 다시 묻는다.
-function itunes(term){return itLane(async()=>{
+const lrLane=lane(250);
+// 음원 목록 서버(표지, 곡 정보). 자동 찾기는 한 줄로 서서 하나씩 보낸다.
+// 서버가 "요청이 너무 많다"고 막으면 20초 쉬고, 그 뒤로는 천천히 보낸다. 내가 직접 검색할 때(direct)는 줄을 서지 않고 바로 보낸다.
+let itGap=150,itBlock=0,itP=Promise.resolve();
+function itGet(path,params,direct){
+  const once=async()=>{
+    const r=await fetchT('https://itunes.apple.com/'+path+'?'+new URLSearchParams(params));
+    if(r.status===403||r.status===429){itGap=3200;itBlock=Date.now()+20000;const e=new Error('limit');e.limit=true;throw e}
+    if(!r.ok)throw new Error('itunes '+r.status);
+    return (await r.json()).results||[];
+  };
+  if(direct)return once();
+  const run=async()=>{for(let k=0;;k++){const w=itBlock-Date.now();if(w>0)await sleep(w);try{return await once()}catch(e){if(!e.limit||k>=1)throw e}}};
+  const r=itP.then(run);itP=r.catch(()=>{}).then(()=>sleep(itGap));return r;
+}
+const itunesIn=(term,country,entity='song',direct)=>itGet('search',{term,entity,limit:entity==='song'?'8':'3',country},direct);
+// 제목만으로 찾기 (가수 이름에 기호가 있거나 표기가 달라서 같이 넣으면 안 나오는 곡용)
+const itunesTitle=(title,country,direct)=>itGet('search',{term:title,entity:'song',attribute:'songTerm',limit:'50',country},direct);
+const itLookup=async(id,country,direct)=>(await itGet('lookup',{id,entity:'song',limit:'200',country},direct)).filter(x=>x.wrapperType==='track'&&x.trackName);
+// 지난번에 결과가 나온 스토어부터 묻는다
+async function itunes(term){
   let first='KR';try{first=localStorage.getItem('mm-store')||'KR'}catch(e){}
   for(const country of [first,first==='KR'?'US':'KR']){
-    let list=null;
-    for(let k=0;k<3&&!list;k++){
-      const r=await fetchT('https://itunes.apple.com/search?'+new URLSearchParams({term,entity:'song',limit:'8',country}));
-      if(r.ok)list=(await r.json()).results||[];
-      else if(r.status===403||r.status===429)await sleep(8000);
-      else throw new Error('itunes '+r.status);
-    }
-    if(!list)throw new Error('itunes limit');
+    const list=await itunesIn(term,country);
     if(list.length){try{localStorage.setItem('mm-store',country)}catch(e){}return list}
   }
   return [];
+}
+// 가사 검색. 응답이 깨지거나 거절되면 조금 기다렸다가 두 번까지 다시 시도한다.
+function lrclib(params){return lrLane(async()=>{
+  for(let k=0;k<3;k++){
+    try{const r=await fetchT('https://lrclib.net/api/search?'+new URLSearchParams(params),15000);if(r.ok){const j=await r.json();if(Array.isArray(j))return j}}catch(e){}
+    await sleep(1500*(k+1));
+  }
+  throw new Error('lrclib');
 })}
-// 한 스토어만 골라서 묻는다 (다른 나라 스토어에 등록된 이름을 알아낼 때 쓴다)
-function itunesIn(term,country,entity='song'){return itLane(async()=>{
-  const r=await fetchT('https://itunes.apple.com/search?'+new URLSearchParams({term,entity,limit:entity==='song'?'8':'3',country}));
-  if(!r.ok)throw new Error('itunes '+r.status);return (await r.json()).results||[];
-})}
-// 가수의 전곡 목록. 이름에 기호가 있는 가수(NO:EL 등)는 글자 검색으로 곡이 안 나와서, 가수를 먼저 찾고 그 가수의 곡 목록에서 고른다.
+// 가수의 곡 목록. 이름에 기호가 있는 가수(NO:EL 등)는 글자 검색으로 곡이 안 나와서, 가수를 먼저 찾고 그 가수의 곡 목록에서 고른다.
 const catCache=new Map();
-function itLookup(id,country){return itLane(async()=>{
-  const r=await fetchT('https://itunes.apple.com/lookup?'+new URLSearchParams({id,entity:'song',limit:'200',country}));
-  if(!r.ok)throw new Error('itunes '+r.status);return ((await r.json()).results||[]).filter(x=>x.wrapperType==='track'&&x.trackName);
-})}
-async function artistSongs(artist){
+async function artistSongs(artist,direct){
   artist=String(artist||'').trim();if(!artist)return [];
   if(catCache.has(artist))return catCache.get(artist);
-  const out=[],seen=new Set();
+  const out=[],seen=new Set(),al=await aliasOf(artist,direct).catch(()=>[]);
+  const same=n=>{const a=nz(n),b=[artist,...al].map(nz);return b.some(x=>x.length>1&&(a.includes(x)||x.includes(a)))};
   for(const c of ['KR','US']){
-    const arts=await itunesIn(artist,c,'musicArtist').catch(()=>[]);
-    for(const a of arts.slice(0,2)){if(seen.has(a.artistId))continue;seen.add(a.artistId);out.push(...await itLookup(a.artistId,c).catch(()=>[]))}
+    const arts=await itunesIn(artist,c,'musicArtist',direct);
+    // 이름이 맞는 가수만 쓴다. 맞는 게 없으면 맨 위 한 명만.
+    const pick=arts.filter(a=>same(a.artistName));
+    for(const a of (pick.length?pick:arts).slice(0,pick.length?2:1)){if(seen.has(a.artistId))continue;seen.add(a.artistId);out.push(...await itLookup(a.artistId,c,direct))}
     if(out.length)break;
   }
   catCache.set(artist,out);return out;
 }
 // 한글 가수 이름의 영어 등록명(아이유는 IU)을 알아내서 기억해 둔다
 let aliasMap={};try{aliasMap=JSON.parse(localStorage.getItem('mm-alias')||'{}')}catch(e){}
-async function aliasOf(artist){
+async function aliasOf(artist,direct){
   if(!artist||/^[\x00-\x7f]+$/.test(artist))return [];
   if(aliasMap[artist])return aliasMap[artist];
-  const l=await itunesIn(artist,'US','musicArtist');
+  const l=await itunesIn(artist,'US','musicArtist',direct);
   const out=l.slice(0,1).map(x=>x.artistName).filter(Boolean);
   aliasMap[artist]=out;try{localStorage.setItem('mm-alias',JSON.stringify(aliasMap))}catch(e){}
   return out;
@@ -392,6 +406,8 @@ async function autoMeta(id,force,opts={}){
     // 글자 검색으로 안 나오면 그 가수의 곡 목록에서 제목이 같은 곡을 찾는다
     if(!hit&&artist){const c=(await artistSongs(artist)).filter(x=>tm(x.trackName,title));
       hit=c.find(x=>nz(x.trackName)===nz(title)&&near(x,t.duration))||c.find(x=>nz(x.trackName)===nz(title))||c.find(x=>near(x,t.duration))||(c.length===1?c[0]:null)}
+    // 그래도 없으면 제목만으로 찾아서 가수가 맞는 것을 고른다 (곡이 200개가 넘는 가수는 목록이 잘려서 온다)
+    if(!hit&&artist){for(const c of ['KR','US']){hit=strong(await itunesTitle(title,c).catch(()=>[]),title,artist,t.duration);if(hit)break}}
     if(hit){
       adopt(hit);
       if(t.autoName&&!nz(t.artist)){const N=nz(hit.trackName),ct=nz(t.title);t.artist=hit.artistName;if(N&&ct.includes(N)&&ct!==N)t.title=hit.trackName;changed=true;paint()}
@@ -464,46 +480,52 @@ async function findSong(id){
   $('#ov').style.display='flex';
   let last=[];
   const tmq=(a,b)=>{a=nz(a);b=nz(b);return a.length>1&&b.length>1&&(a.includes(b)||b.includes(a))};
+  metaPause=true;   // 내가 검색하는 동안은 자동 찾기를 멈춰서 검색이 바로 되게 한다
   const go=async()=>{const ar=$('#fsa').value.trim(),ti=$('#fsq').value.trim();if(!ar&&!ti)return;$('#fsr').innerHTML='<div class="empty" style="padding:30px">검색 중이에요</div>';
-    try{
-      const q=(ar+' '+ti).trim();
-      const [a,b,cat]=await Promise.all([ti?itunesIn(q,'KR').catch(()=>[]):[],ti?itunesIn(q,'US').catch(()=>[]):[],artistSongs(ar).catch(()=>[])]);
-      // 그 가수의 곡 목록에서 제목이 맞는 곡을 맨 위에, 그다음 글자 검색 결과
-      const mine=ti?cat.filter(x=>tmq(x.trackName,ti)):cat.slice(0,150);
-      const seen=new Set();last=[...mine,...a,...b].filter(x=>x.trackName&&!seen.has(x.trackId)&&seen.add(x.trackId));
-      if(!$('#fsr'))return;
-      $('#fsr').innerHTML=last.length?last.map((x,i)=>`<div class="row" data-i="${i}"><div class="tile" style="background:var(--bg3) url('${esc(x.artworkUrl100||'')}') center/cover"></div>
-        <div class="meta"><div class="t1">${esc(x.trackName)}</div><div class="t2">${esc(x.artistName||'')}${x.collectionName?' / '+esc(x.collectionName):''}</div></div><span class="dur">${fmt((x.trackTimeMillis||0)/1000)}</span></div>`).join('')
-        :'<div class="empty" style="padding:30px">결과가 없어요. 가수 이름을 영어 등록명으로 바꾸거나, 제목을 비우고 그 가수의 곡 전체에서 찾아 보세요</div>';
-    }catch(e){if($('#fsr'))$('#fsr').innerHTML='<div class="empty" style="padding:30px">검색 서버가 응답하지 않아요. 잠시 뒤 다시 해 주세요</div>'}};
+    let limited=false;const safe=p=>p.catch(e=>{if(e&&e.limit)limited=true;return []});
+    const q=(ar+' '+ti).trim();
+    const [a,b,cat,t1,t2]=await Promise.all([ti?safe(itunesIn(q,'KR','song',true)):[],ti?safe(itunesIn(q,'US','song',true)):[],safe(artistSongs(ar,true)),
+      ti?safe(itunesTitle(ti,'KR',true)):[],ti?safe(itunesTitle(ti,'US',true)):[]]);
+    // 순서: 그 가수의 곡 목록에서 제목이 맞는 곡, 제목 검색 중 가수가 맞는 곡, 글자 검색 결과, 나머지 제목 검색 결과
+    const mine=ti?cat.filter(x=>tmq(x.trackName,ti)):cat.slice(0,200);
+    const byTitle=[...t1,...t2],ta=ar?byTitle.filter(x=>tmq(x.artistName,ar)||cat.some(y=>y.artistId===x.artistId)):[];
+    const seen=new Set();last=[...mine,...ta,...a,...b,...byTitle].filter(x=>x.trackName&&!seen.has(x.trackId)&&seen.add(x.trackId)).slice(0,120);
+    if(!$('#fsr'))return;
+    $('#fsr').innerHTML=last.length?last.map((x,i)=>`<div class="row" data-i="${i}"><div class="tile" style="background:var(--bg3) url('${esc(x.artworkUrl100||'')}') center/cover"></div>
+      <div class="meta"><div class="t1">${esc(x.trackName)}</div><div class="t2">${esc(x.artistName||'')}${x.collectionName?' / '+esc(x.collectionName):''}</div></div><span class="dur">${fmt((x.trackTimeMillis||0)/1000)}</span></div>`).join('')
+      :`<div class="empty" style="padding:30px">${limited?'검색 서버가 요청이 많다고 잠깐 막았어요. 곡이 없는 게 아니에요. 1분쯤 뒤에 다시 검색해 주세요':'결과가 없어요. 제목을 영어 제목이나 한글 제목으로 바꿔 보거나, 제목을 비우고 그 가수의 곡 전체에서 찾아 보세요'}</div>`;
+  };
   $('#fsf').onsubmit=e=>{e.preventDefault();go()};
-  $('#fsr').onclick=e=>{const r=e.target.closest('[data-i]');if(!r)return;const hit=last[+r.dataset.i];closeSheet();toast('바꾸는 중이에요',true);
-    autoMeta(id,true,{pick:hit}).then(()=>{const x=T(id);toast(x&&x.lyrics?'바꿨어요':'이름과 표지를 바꿨어요. 가사는 찾지 못했어요')})};
+  $('#fsr').onclick=e=>{const r=e.target.closest('[data-i]');if(!r)return;const hit=last[+r.dataset.i];closeSheet();setStatus('고른 곡으로 바꾸는 중');
+    autoMeta(id,true,{pick:hit}).then(()=>{setStatus('');const x=T(id);toast(x&&x.lyrics?'바꿨어요':'이름과 표지를 바꿨어요. 가사는 찾지 못했어요')})};
   go();
 }
 // 한 번에 세 곡씩 찾는다. 지금 재생하는 곡은 줄 맨 앞으로 보낸다.
-const metaQ=[];let metaRun=0,metaDone=null;
+const metaQ=[];let metaRun=0,metaPause=false;
 function pumpMeta(){
-  while(metaRun<3&&metaQ.length){const j=metaQ.shift();metaRun++;
+  while(!metaPause&&metaRun<3&&metaQ.length){const j=metaQ.shift();metaRun++;
     autoMeta(j.id,j.force).catch(()=>false).then(c=>{metaRun--;if(j.done)j.done(c);pumpMeta()})}
 }
 function queueMeta(ids,front){for(const id of ids){const i=metaQ.findIndex(j=>j.id===id);if(i>=0){if(!front)continue;metaQ.splice(i,1)}front?metaQ.unshift({id}):metaQ.push({id})}pumpMeta()}
+const setStatus=m=>{const e=$('#status');e.textContent=m||'';e.style.display=m?'block':'none'};
 function refetchAll(){
   if(!navigator.onLine){toast('인터넷에 연결돼 있을 때만 찾을 수 있어요');return}
   const ids=S.tracks.filter(t=>!t.cover||!t.lyrics||t.lyrRecheck).map(t=>t.id);if(!ids.length){toast('모든 곡에 표지와 가사가 있어요');return}
   let k=0,err=0;metaQ.length=0;
-  const show=()=>toast(`표지와 가사 찾는 중 ${k}/${ids.length} (한 곡에 몇 초씩 걸려요)`,true);
+  // 진행 상황은 화면 아래 한 줄로만 보여서 다른 조작을 가리지 않는다
+  const show=()=>setStatus(`표지와 가사 찾는 중 ${k}/${ids.length}`+(itGap>1000?' (서버가 천천히 보내라고 해서 느려졌어요)':''));
   for(const id of ids)metaQ.push({id,force:true,done:c=>{k++;if(c==='err')err++;
     if(k<ids.length){show();return}
+    setStatus('');
     const left=ids.map(T).filter(Boolean),nc=left.filter(t=>!t.cover).length,nl=left.filter(t=>!t.lyrics).length;
-    toast(`다 찾았어요. 아직 표지 없는 곡 ${nc}개, 가사 없는 곡 ${nl}개`+(err?`, 서버 응답이 없던 곡 ${err}개 (잠시 뒤 다시 눌러 주세요)`:''));setTimeout(()=>{$('#toast').style.display='none'},9000);clearTimeout(toastT)}});
+    toast(`다 찾았어요. 아직 표지 없는 곡 ${nc}개, 가사 없는 곡 ${nl}개`+(err?`, 서버 응답이 없던 곡 ${err}개`:''))}});
   show();pumpMeta();
 }
 
 /* ---------- 알림, 시트 ---------- */
 let toastT;
-function toast(m,sticky){const e=$('#toast');e.textContent=m;e.style.display='block';clearTimeout(toastT);if(!sticky)toastT=setTimeout(()=>e.style.display='none',2600)}
-function closeSheet(){$('#ov').style.display='none';$('#sheet').innerHTML=''}
+function toast(m){const e=$('#toast');e.textContent=m;e.style.display='block';clearTimeout(toastT);toastT=setTimeout(()=>e.style.display='none',m.length>30?6000:2600)}
+function closeSheet(){$('#ov').style.display='none';$('#sheet').innerHTML='';if(metaPause){metaPause=false;pumpMeta()}}
 $('#ov').addEventListener('click',e=>{if(e.target.id==='ov')closeSheet()});
 function menu(title,items){
   const sh=$('#sheet');sh.innerHTML=`<h3>${esc(title)}</h3>`;
